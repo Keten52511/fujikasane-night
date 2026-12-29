@@ -64,6 +64,48 @@ import wheelSrc from "../assets/fx-wheel.webp";
 import splashSrc from "../assets/fx-splash.webp";
 import cutin1Src from "../assets/cutin-skill1.webp";
 import cutin2Src from "../assets/cutin-skill2.webp";
+// 富冈义勇逐帧（素材并行生成中，文件名按约定引用；缺失时走占位剪影降级）
+import giyuIdle1Src from "../assets/giyu-idle-1.webp";
+import giyuIdle2Src from "../assets/giyu-idle-2.webp";
+import giyuIdle3Src from "../assets/giyu-idle-3.webp";
+import giyuIdle4Src from "../assets/giyu-idle-4.webp";
+import giyuRun1Src from "../assets/giyu-run-1.webp";
+import giyuRun2Src from "../assets/giyu-run-2.webp";
+import giyuRun3Src from "../assets/giyu-run-3.webp";
+import giyuRun4Src from "../assets/giyu-run-4.webp";
+import giyuRun5Src from "../assets/giyu-run-5.webp";
+import giyuRun6Src from "../assets/giyu-run-6.webp";
+import giyuJump1Src from "../assets/giyu-jump-1.webp";
+import giyuJump2Src from "../assets/giyu-jump-2.webp";
+import giyuJump3Src from "../assets/giyu-jump-3.webp";
+import giyuAtk11Src from "../assets/giyu-atk1-1.webp";
+import giyuAtk12Src from "../assets/giyu-atk1-2.webp";
+import giyuAtk13Src from "../assets/giyu-atk1-3.webp";
+import giyuAtk21Src from "../assets/giyu-atk2-1.webp";
+import giyuAtk22Src from "../assets/giyu-atk2-2.webp";
+import giyuAtk23Src from "../assets/giyu-atk2-3.webp";
+import giyuAtk31Src from "../assets/giyu-atk3-1.webp";
+import giyuAtk32Src from "../assets/giyu-atk3-2.webp";
+import giyuAtk33Src from "../assets/giyu-atk3-3.webp";
+import giyuDodge1Src from "../assets/giyu-dodge-1.webp";
+import giyuDodge2Src from "../assets/giyu-dodge-2.webp";
+import giyuDodge3Src from "../assets/giyu-dodge-3.webp";
+import giyuHurt1Src from "../assets/giyu-hurt-1.webp";
+import giyuHurt2Src from "../assets/giyu-hurt-2.webp";
+import giyuWinSrc from "../assets/giyu-win.webp";
+import giyuLoseSrc from "../assets/giyu-lose.webp";
+import giyuThrust1Src from "../assets/giyu-thrust-1.webp";
+import giyuThrust2Src from "../assets/giyu-thrust-2.webp";
+import giyuThrust3Src from "../assets/giyu-thrust-3.webp";
+import giyuVortex1Src from "../assets/giyu-vortex-1.webp";
+import giyuVortex2Src from "../assets/giyu-vortex-2.webp";
+import giyuVortex3Src from "../assets/giyu-vortex-3.webp";
+import giyuFalls1Src from "../assets/giyu-falls-1.webp";
+import giyuFalls2Src from "../assets/giyu-falls-2.webp";
+import giyuFalls3Src from "../assets/giyu-falls-3.webp";
+import giyuRain1Src from "../assets/giyu-rain-1.webp";
+import giyuRain2Src from "../assets/giyu-rain-2.webp";
+import giyuRain3Src from "../assets/giyu-rain-3.webp";
 
 function load(src: string): HTMLImageElement {
   const img = new Image();
@@ -71,6 +113,7 @@ function load(src: string): HTMLImageElement {
   return img;
 }
 
+export type CharacterId = "tanjiro" | "giyu";
 export type TanjiroFrame =
   | "idle1" | "idle2" | "idle3" | "idle4"
   | "run1" | "run2" | "run3" | "run4" | "run5" | "run6"
@@ -78,6 +121,14 @@ export type TanjiroFrame =
   | "atk11" | "atk12" | "atk13" | "atk21" | "atk22" | "atk23"
   | "atk31" | "atk32" | "atk33"
   | "dodge1" | "dodge2" | "dodge3" | "hurt1" | "hurt2" | "win" | "lose";
+// 义勇专属型帧：柒突刺 / 陆漩涡 / 捌泷壶 / 伍慈雨（其余型复用普攻/跳跃帧+特效）
+export type GiyuFrame =
+  | TanjiroFrame
+  | "thrust1" | "thrust2" | "thrust3"
+  | "vortex1" | "vortex2" | "vortex3"
+  | "falls1" | "falls2" | "falls3"
+  | "rain1" | "rain2" | "rain3";
+export type PlayerFrame = GiyuFrame;
 
 interface SpriteDef {
   img: HTMLImageElement;
@@ -134,6 +185,55 @@ const TANJIRO: Record<TanjiroFrame, SpriteDef> = {
 // frames. High-res sprite sheet (idle ~504 source px) shown ~222 game px
 // tall so face, scar, earring and haori checks stay crisp on a phone.
 const TANJIRO_SCALE = 0.44;
+
+// 义勇帧表。idle/run 锚点按已落盘帧上半身质心实测后套炭治郎锚点约定
+// （质心-62）；其余帧素材未齐，锚点暂按炭治郎同类动作类推，素材齐后须
+// 逐帧实测校准（见集成汇报待验证项）。加载失败走占位剪影，不消失。
+const GIYU: Record<GiyuFrame, SpriteDef> = {
+  idle1: { img: load(giyuIdle1Src), anchorX: 48 },
+  idle2: { img: load(giyuIdle2Src), anchorX: 84 },
+  idle3: { img: load(giyuIdle3Src), anchorX: 44 },
+  idle4: { img: load(giyuIdle4Src), anchorX: 29 },
+  run1: { img: load(giyuRun1Src), anchorX: 96 },
+  run2: { img: load(giyuRun2Src), anchorX: 105 },
+  run3: { img: load(giyuRun3Src), anchorX: 93 },
+  run4: { img: load(giyuRun4Src), anchorX: 99 },
+  run5: { img: load(giyuRun5Src), anchorX: 97 },
+  run6: { img: load(giyuRun6Src), anchorX: 96 },
+  jump1: { img: load(giyuJump1Src), anchorX: 109 },
+  jump2: { img: load(giyuJump2Src), anchorX: 126 },
+  jump3: { img: load(giyuJump3Src), anchorX: 134 },
+  atk11: { img: load(giyuAtk11Src), anchorX: 122 },
+  atk12: { img: load(giyuAtk12Src), anchorX: 168 },
+  atk13: { img: load(giyuAtk13Src), anchorX: 148 },
+  atk21: { img: load(giyuAtk21Src), anchorX: 110 },
+  atk22: { img: load(giyuAtk22Src), anchorX: 155 },
+  atk23: { img: load(giyuAtk23Src), anchorX: 205 },
+  atk31: { img: load(giyuAtk31Src), anchorX: 120 },
+  atk32: { img: load(giyuAtk32Src), anchorX: 199 },
+  atk33: { img: load(giyuAtk33Src), anchorX: 85 },
+  dodge1: { img: load(giyuDodge1Src), anchorX: 132 },
+  dodge2: { img: load(giyuDodge2Src), anchorX: 170 },
+  dodge3: { img: load(giyuDodge3Src), anchorX: 128 },
+  hurt1: { img: load(giyuHurt1Src), anchorX: 90 },
+  hurt2: { img: load(giyuHurt2Src), anchorX: 81 },
+  win: { img: load(giyuWinSrc), anchorX: 60 },
+  lose: { img: load(giyuLoseSrc), anchorX: 100 },
+  thrust1: { img: load(giyuThrust1Src), anchorX: 110 },
+  thrust2: { img: load(giyuThrust2Src), anchorX: 150 },
+  thrust3: { img: load(giyuThrust3Src), anchorX: 170 },
+  vortex1: { img: load(giyuVortex1Src), anchorX: 120 },
+  vortex2: { img: load(giyuVortex2Src), anchorX: 130 },
+  vortex3: { img: load(giyuVortex3Src), anchorX: 120 },
+  falls1: { img: load(giyuFalls1Src), anchorX: 120 },
+  falls2: { img: load(giyuFalls2Src), anchorX: 130 },
+  falls3: { img: load(giyuFalls3Src), anchorX: 120 },
+  rain1: { img: load(giyuRain1Src), anchorX: 110 },
+  rain2: { img: load(giyuRain2Src), anchorX: 150 },
+  rain3: { img: load(giyuRain3Src), anchorX: 140 },
+};
+// 义勇成年水柱，略高于炭治郎（帧高同为 ~508 源像素，0.46≈234 游戏px）
+const GIYU_SCALE = 0.46;
 
 // Hand-demon frame set (2.0 stage A), drawn facing left; anchors are the
 // body-base center so extended arms do not shift the mound.
@@ -321,6 +421,7 @@ function tinted(img: HTMLImageElement, color: string): HTMLCanvasElement | null 
 export function preloadSprites() {
   const imgs: HTMLImageElement[] = [SPIKE, FX_WAVE, FX_WHEEL, FX_SPLASH];
   for (const def of Object.values(TANJIRO)) imgs.push(def.img);
+  for (const def of Object.values(GIYU)) imgs.push(def.img);
   for (const def of Object.values(BOSS_FRAMES)) imgs.push(def.img);
   for (const img of imgs) {
     if (img.decode) void img.decode().catch(() => {});
@@ -383,7 +484,8 @@ export interface TanjiroPose {
   y: number; // feet
   dir: 1 | -1;
   time: number;
-  frame: TanjiroFrame;
+  character?: CharacterId; // default tanjiro
+  frame: PlayerFrame;
   bob: number; // px, negative = up
   lean: number; // radians, forward positive (in facing space)
   squashY: number; // 1 = neutral
@@ -452,7 +554,9 @@ export function drawTanjiro(g: CanvasRenderingContext2D, p: TanjiroPose) {
     g.restore();
   }
 
-  const def = TANJIRO[p.frame];
+  const isGiyu = p.character === "giyu";
+  const def = isGiyu ? GIYU[p.frame] : TANJIRO[p.frame as TanjiroFrame];
+  const spriteScale = isGiyu ? GIYU_SCALE : TANJIRO_SCALE;
 
   // dodge afterimages
   if (p.frame.startsWith("dodge") && p.spin === null) {
@@ -460,7 +564,7 @@ export function drawTanjiro(g: CanvasRenderingContext2D, p: TanjiroPose) {
       g.save();
       g.translate(off, 0);
       g.globalAlpha = p.alpha * a;
-      drawSprite(g, def, TANJIRO_SCALE, 0, "#ff5a5a");
+      drawSprite(g, def, spriteScale, 0, "#ff5a5a");
       g.restore();
     }
   }
@@ -477,11 +581,14 @@ export function drawTanjiro(g: CanvasRenderingContext2D, p: TanjiroPose) {
   g.shadowBlur = 13;
   g.shadowOffsetX = -5;
   // hurt flash is white (brief), matching the boss heavy-hit flash
-  drawSprite(g, def, TANJIRO_SCALE, p.flash, "#ffffff", 0.75, {
-    w: 78, h: 205, color: "#3ecf7a",
+  drawSprite(g, def, spriteScale, p.flash, "#ffffff", 0.75, {
+    w: 78, h: isGiyu ? 218 : 205, color: isGiyu ? "#7a1f2b" : "#3ecf7a",
   });
   g.restore();
 }
+
+/** Character-aware alias; drawTanjiro handles both frame sets. */
+export const drawPlayer = drawTanjiro;
 
 export type BossMode = "idle" | "raise" | "slam" | "sweep" | "lunge" | "roar" | "dead";
 
@@ -729,6 +836,16 @@ export function drawWisteriaForeground(
 // the battle freezes briefly while this fills the screen with a slow push-in,
 // letterbox bars and calligraphy skill name, then cuts back to the fight.
 const CUTIN: Record<1 | 2, HTMLImageElement> = { 1: load(cutin1Src), 2: load(cutin2Src) };
+// Cinematic kinds: 1/2 = 炭治郎壹/贰；g2/g9/g10/g11 = 义勇贰/玖/拾/拾壹。
+// 义勇无 cutin 立绘素材，未缓冲回退用对应逐帧大图+横幅（见 drawCutIn）。
+export type CinematicKind = 1 | 2 | "g2" | "g9" | "g10" | "g11";
+const GIYU_CUTIN_FRAME: Record<"g2" | "g9" | "g10" | "g11", GiyuFrame> = {
+  g2: "jump2", g9: "atk12", g10: "atk32", g11: "idle1",
+};
+const GIYU_CUTIN_NAME: Record<"g2" | "g9" | "g10" | "g11", string> = {
+  g2: "贰之型 · 水车", g9: "玖之型 · 水流飞沫",
+  g10: "拾之型 · 生生流转", g11: "拾壹之型 · 凪",
+};
 export function preloadCutIns() {
   for (const img of Object.values(CUTIN)) {
     if (img.decode) void img.decode().catch(() => {});
@@ -737,13 +854,13 @@ export function preloadCutIns() {
 
 export function drawCutIn(
   g: CanvasRenderingContext2D,
-  kind: 1 | 2,
+  kind: CinematicKind,
   t: number, // 0..1 progress
   dir: 1 | -1,
   w: number,
   h: number,
 ) {
-  const img = CUTIN[kind];
+  const img = kind === 1 || kind === 2 ? CUTIN[kind] : null;
   const fadeIn = Math.min(1, t / 0.1);
   const fadeOut = Math.min(1, (1 - t) / 0.14);
   const alpha = Math.min(fadeIn, fadeOut);
@@ -751,7 +868,7 @@ export function drawCutIn(
   g.globalAlpha = alpha;
   g.fillStyle = "#04060f";
   g.fillRect(0, 0, w, h);
-  if (img.complete && img.naturalWidth > 0) {
+  if (img && img.complete && img.naturalWidth > 0) {
     // slow cinematic push-in + slight pan toward the slash direction
     const zoom = 1.16 - 0.13 * easeOut(t);
     const scale = Math.max(w / img.naturalWidth, h / img.naturalHeight) * zoom;
@@ -762,6 +879,34 @@ export function drawCutIn(
     g.translate(w / 2 + panX, h / 2);
     g.scale(dir, 1);
     g.drawImage(img, -dw / 2, -dh / 2, dw, dh);
+    g.restore();
+  }
+  if (!img) {
+    // 义勇回退：静水深蓝底 + 对应逐帧放大推近 + 水纹环（拾壹凪为静水领域感）
+    const bgGrad = g.createRadialGradient(w / 2, h * 0.46, 40, w / 2, h * 0.46, w * 0.62);
+    bgGrad.addColorStop(0, kind === "g11" ? "#10283e" : "#0d2c46");
+    bgGrad.addColorStop(1, "#04060f");
+    g.fillStyle = bgGrad;
+    g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 4; i++) {
+      const rr = 90 + i * 74 + easeOut(t) * 36;
+      g.save();
+      g.globalAlpha = alpha * (0.34 - i * 0.07);
+      g.strokeStyle = "#7fd4f7";
+      g.lineWidth = 2.4;
+      g.beginPath();
+      g.ellipse(w / 2, h * 0.72, rr * 1.7, rr * 0.34, 0, 0, Math.PI * 2);
+      g.stroke();
+      g.restore();
+    }
+    const def = GIYU[GIYU_CUTIN_FRAME[kind as "g2" | "g9" | "g10" | "g11"]];
+    const zoom = 1.1 - 0.08 * easeOut(t);
+    g.save();
+    g.translate(w / 2 + dir * (-18 + 18 * easeOut(t)), h * 0.86);
+    g.scale(dir, 1);
+    drawSprite(g, def, GIYU_SCALE * 1.85 * zoom, 0, "#ffffff", 0.5, {
+      w: 150, h: 400, color: "#7a1f2b",
+    });
     g.restore();
   }
   // radial speed lines converging off-center, anime impact framing
@@ -787,7 +932,10 @@ export function drawCutIn(
   g.fillRect(0, 0, w, barH);
   g.fillRect(0, h - barH, w, barH);
   // calligraphy skill name, ink-reveal, lower-left above the bar
-  const name = kind === 1 ? "壹之型 · 水面斩击" : "贰之型 · 水车";
+  const name =
+    kind === 1 ? "壹之型 · 水面斩击"
+    : kind === 2 ? "贰之型 · 水车"
+    : GIYU_CUTIN_NAME[kind];
   const reveal = Math.min(1, Math.max(0, (t - 0.14) / 0.34));
   if (reveal > 0) {
     g.save();
