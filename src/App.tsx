@@ -1,0 +1,801 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Battle, type HudState, type InputName } from "./game/engine";
+import { ensureAudio, setMuted as setAudioMuted, sfx } from "./game/audio";
+import tanjiroImg from "./assets/tanjiro.webp";
+import handDemonImg from "./assets/hand-demon.webp";
+import wisteriaBg from "./assets/wisteria-scene-v2.webp";
+import { preloadSprites } from "./game/draw";
+import skill1Clip from "./assets/skill1-cinematic.mp4";
+import skill2Clip from "./assets/skill2-cinematic.mp4";
+import cutin1Poster from "./assets/cutin-skill1.webp";
+import cutin2Poster from "./assets/cutin-skill2.webp";
+
+type Stats = {
+  attempts: number;
+  victories: number;
+  bestTimeMs: number | null;
+  lastResult: "victory" | "defeat" | null;
+  lastDurationMs: number | null;
+};
+
+const STATS_KEY = "fujikasane-night-stats-v1";
+const EMPTY_STATS: Stats = {
+  attempts: 0,
+  victories: 0,
+  bestTimeMs: null,
+  lastResult: null,
+  lastDurationMs: null,
+};
+
+function loadStats(): Stats {
+  try {
+    const raw = localStorage.getItem(STATS_KEY);
+    if (!raw) return EMPTY_STATS;
+    const parsed = JSON.parse(raw) as Partial<Stats>;
+    return {
+      attempts: typeof parsed.attempts === "number" ? parsed.attempts : 0,
+      victories: typeof parsed.victories === "number" ? parsed.victories : 0,
+      bestTimeMs: typeof parsed.bestTimeMs === "number" ? parsed.bestTimeMs : null,
+      lastResult: parsed.lastResult === "victory" || parsed.lastResult === "defeat" ? parsed.lastResult : null,
+      lastDurationMs: typeof parsed.lastDurationMs === "number" ? parsed.lastDurationMs : null,
+    };
+  } catch {
+    return EMPTY_STATS;
+  }
+}
+
+function saveStats(stats: Stats) {
+  try {
+    localStorage.setItem(STATS_KEY, JSON.stringify(stats));
+  } catch {
+    // storage unavailable (private mode etc.): the game still runs
+  }
+}
+type Screen = "menu" | "dialogue" | "battle" | "result";
+
+function formatTime(ms: number | null): string {
+  if (ms === null) return "—";
+  const secs = Math.floor(ms / 1000);
+  return `${Math.floor(secs / 60)}分${String(secs % 60).padStart(2, "0")}秒`;
+}
+
+const DIALOGUE: { speaker: string; side: "left" | "right" | "none"; text: string }[] = [
+  { speaker: "旁白", side: "none", text: "最终选拔之夜。藤袭山紫藤花开，山中囚着一只活了数十年的异形之鬼——手鬼。" },
+  { speaker: "手鬼", side: "right", text: "嘿嘿嘿……花札耳饰的小鬼，又是鳞泷的弟子。他的弟子，我已经吃掉十三个了。" },
+  { speaker: "灶门炭治郎", side: "left", text: "（这股气味浓得让人喘不过气……但是，我不能在这里停下。）" },
+  { speaker: "灶门炭治郎", side: "left", text: "为了祢豆子，为了不再让任何人失去家人——我一定要活着回去！" },
+  { speaker: "手鬼", side: "right", text: "来吧，小鬼！让我看看，你的脖子到底有多硬！" },
+];
+
+export function App() {
+  const [screen, setScreen] = useState<Screen>("menu");
+  const [battleKey, setBattleKey] = useState(0);
+  const [lastRun, setLastRun] = useState<{ result: "victory" | "defeat"; durationMs: number } | null>(null);
+  const [muted, setMutedState] = useState(() => localStorage.getItem("wisteria-muted") === "1");
+  const [cutin, setCutinState] = useState(() => localStorage.getItem("wisteria-cutin") !== "0");
+  const [showHelp, setShowHelp] = useState(false);
+  const recordedRef = useRef(false);
+
+  const [stats, setStats] = useState<Stats>(loadStats);
+
+  const recordRun = useCallback((result: "victory" | "defeat", durationMs: number) => {
+    setStats((prev) => {
+      const next: Stats = {
+        attempts: prev.attempts + 1,
+        victories: prev.victories + (result === "victory" ? 1 : 0),
+        bestTimeMs:
+          result === "victory"
+            ? prev.bestTimeMs === null
+              ? durationMs
+              : Math.min(prev.bestTimeMs, durationMs)
+            : prev.bestTimeMs,
+        lastResult: result,
+        lastDurationMs: durationMs,
+      };
+      saveStats(next);
+      return next;
+    });
+  }, []);
+
+  const clearStats = useCallback(() => {
+    saveStats(EMPTY_STATS);
+    setStats(EMPTY_STATS);
+  }, []);
+
+  // decode all battle sprites while the player is in the menu/dialogue,
+  // so the first battle frame never waits on image loading
+  useEffect(() => {
+    preloadSprites();
+  }, []);
+
+  useEffect(() => {
+    setAudioMuted(muted);
+    localStorage.setItem("wisteria-muted", muted ? "1" : "0");
+  }, [muted]);
+
+  useEffect(() => {
+    localStorage.setItem("wisteria-cutin", cutin ? "1" : "0");
+  }, [cutin]);
+
+  const startDialogue = useCallback(() => {
+    ensureAudio();
+    sfx.ui();
+    setScreen("dialogue");
+  }, []);
+
+  const startBattle = useCallback(() => {
+    ensureAudio();
+    recordedRef.current = false;
+    setBattleKey((k) => k + 1);
+    setScreen("battle");
+  }, []);
+
+  const handleBattleEnd = useCallback(
+    (result: "victory" | "defeat", durationMs: number) => {
+      setLastRun({ result, durationMs });
+      setScreen("result");
+      if (!recordedRef.current) {
+        recordedRef.current = true;
+        recordRun(result, durationMs);
+      }
+    },
+    [recordRun],
+  );
+
+  if (screen === "battle") {
+    return (
+      <BattleView
+        key={battleKey}
+        muted={muted}
+        cutin={cutin}
+        onToggleCutin={() => setCutinState((c) => !c)}
+        onToggleMute={() => setMutedState((m) => !m)}
+        onEnd={handleBattleEnd}
+        onRestart={startBattle}
+        onExit={() => setScreen("menu")}
+      />
+    );
+  }
+
+  return (
+    <div className="relative min-h-dvh overflow-hidden bg-[var(--bg)] text-[var(--text)]">
+      <img src={wisteriaBg} alt="" className="absolute inset-0 h-full w-full object-cover" />
+      {/* skill cinematics preload during menu/dialogue so casting never waits */}
+      <video src={skill1Clip} preload="auto" muted playsInline aria-hidden tabIndex={-1} className="hidden" />
+      <video src={skill2Clip} preload="auto" muted playsInline aria-hidden tabIndex={-1} className="hidden" />
+      <div className="absolute inset-0 bg-gradient-to-b from-[#0b0e1a]/55 via-[#0b0e1a]/35 to-[#0b0e1a]/88" />
+      <div className="relative mx-auto flex min-h-dvh w-full max-w-6xl flex-col px-4 pb-safe pt-4 sm:px-8">
+        {screen === "menu" && (
+          <MenuView
+            stats={stats}
+            statsLoading={false}
+            muted={muted}
+            showHelp={showHelp}
+            onToggleHelp={() => setShowHelp((v) => !v)}
+            onToggleMute={() => setMutedState((m) => !m)}
+            onStart={startDialogue}
+            onClearStats={clearStats}
+            clearing={false}
+          />
+        )}
+        {screen === "dialogue" && <DialogueView onDone={startBattle} onSkip={startBattle} />}
+        {screen === "result" && lastRun && (
+          <ResultView
+            run={lastRun}
+            stats={stats}
+            onRetry={startBattle}
+            onMenu={() => setScreen("menu")}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function MenuView(props: {
+  stats: Stats | undefined;
+  statsLoading: boolean;
+  muted: boolean;
+  showHelp: boolean;
+  onToggleHelp: () => void;
+  onToggleMute: () => void;
+  onStart: () => void;
+  onClearStats: () => void;
+  clearing: boolean;
+}) {
+  const [confirmClear, setConfirmClear] = useState(false);
+  const s = props.stats;
+  return (
+    <div className="flex flex-1 flex-col lg:flex-row lg:items-center lg:gap-10">
+      <div className="rise-in flex-1 pt-6 lg:pt-0">
+        <p className="text-sm tracking-[0.35em] text-[#c4a4ff]">鬼灭之刃 · 同人游戏</p>
+        <h1 className="font-serif-cn mt-3 text-5xl font-black leading-tight drop-shadow-[0_4px_18px_rgba(0,0,0,0.8)] sm:text-6xl">
+          藤袭山之夜
+        </h1>
+        <p className="mt-4 max-w-xl text-base leading-relaxed text-[#d6dbf2]">
+          最终选拔之夜，灶门炭治郎独自面对多臂手鬼。用水之呼吸壹之型与贰之型，
+          在紫藤花下斩断它的脖子。含开场对话一局约 5–8 分钟。
+        </p>
+
+        <div className="mt-7 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={props.onStart}
+            className="min-h-14 rounded-full bg-[#38b6e8] px-9 text-lg font-black text-[#06222f] shadow-[0_8px_30px_rgba(56,182,232,0.45)] transition hover:bg-[#54c8f0] active:scale-95"
+          >
+            开始战斗
+          </button>
+          <button
+            type="button"
+            onClick={props.onToggleHelp}
+            aria-expanded={props.showHelp}
+            className="min-h-14 rounded-full border border-[#9b7ed9]/60 bg-[#141b33]/70 px-6 font-bold text-[#e8ecf5] backdrop-blur transition hover:bg-[#1d2749]/80 active:scale-95"
+          >
+            操作说明
+          </button>
+          <button
+            type="button"
+            onClick={props.onToggleMute}
+            aria-label={props.muted ? "取消静音" : "静音"}
+            className="min-h-14 rounded-full border border-[#9b7ed9]/60 bg-[#141b33]/70 px-5 font-bold backdrop-blur transition hover:bg-[#1d2749]/80 active:scale-95"
+          >
+            {props.muted ? "🔇 已静音" : "🔊 音效开"}
+          </button>
+        </div>
+
+        {props.showHelp && (
+          <div className="dialogue-in mt-5 max-w-xl rounded-2xl border border-[#9b7ed9]/40 bg-[#0e1330]/85 p-5 text-sm leading-7 backdrop-blur">
+            <p><b className="text-[#aee6ff]">电脑键盘</b>：A/D 或 ←/→ 移动 · 空格/W 跳跃 · J 普攻（三连段）· K/Shift 闪避（无敌帧）· U 壹之型·水面斩击 · I 贰之型·水车 · Esc/P 暂停</p>
+            <p><b className="text-[#aee6ff]">手机触控</b>：左下 ◀ ▶ 移动，右下按钮普攻 / 跳 / 闪 / 壹 / 贰，横屏体验更佳。</p>
+            <p><b className="text-[#ffd94d]">诀窍</b>：跳起来砍中手鬼脖子是弱点暴击；红色光圈是落点预警，闪避或跳开；6 秒不受击会靠全集中呼吸缓慢回血。手鬼半血狂怒后出招更快，但会给你回一口气。放技能会全屏播放带喊招的动画演出，伤害在爆发点结算，点击任意处或按键可跳过（右上角「特写」可关，关后立即释放）。技能按钮带冷却秒数，冷却中点按会抖动提示；提前点按会被预输入记住，冷却一好或动作一结束立即释放，动画刚切回时也能马上接下一个技能。</p>
+          </div>
+        )}
+
+        <div className="mt-7 flex max-w-xl flex-wrap gap-x-8 gap-y-2 text-sm text-[#c9d1ee]">
+          {props.statsLoading ? (
+            <span>战绩读取中…</span>
+          ) : s && s.attempts > 0 ? (
+            <>
+              <span>挑战 <b className="text-white">{s.attempts}</b> 次</span>
+              <span>通关 <b className="text-white">{s.victories}</b> 次</span>
+              <span>最快通关 <b className="text-[#aee6ff]">{formatTime(s.bestTimeMs)}</b></span>
+              {confirmClear ? (
+                <span className="inline-flex items-center gap-2">
+                  确定清空战绩？
+                  <button type="button" disabled={props.clearing} onClick={() => { props.onClearStats(); setConfirmClear(false); }} className="min-h-8 rounded-full bg-[#e5484d] px-3 font-bold text-white">
+                    清空
+                  </button>
+                  <button type="button" onClick={() => setConfirmClear(false)} className="min-h-8 rounded-full border border-[#9b7ed9]/60 px-3">
+                    取消
+                  </button>
+                </span>
+              ) : (
+                <button type="button" onClick={() => setConfirmClear(true)} className="min-h-8 text-[#9aa3c4] underline-offset-4 hover:underline">
+                  清空战绩
+                </button>
+              )}
+            </>
+          ) : (
+            <span>尚无战绩——第一战，等你来打。</span>
+          )}
+        </div>
+        <p className="mt-8 text-xs text-[#8b93b8]">私人非商用同人作品 · 画面为 AI 重绘、音效为程序合成，不含原作素材</p>
+      </div>
+
+      <div className="rise-in relative mx-auto mt-8 w-full max-w-sm shrink-0 lg:mt-0 lg:max-w-md" style={{ animationDelay: "0.12s" }}>
+        <img
+          src={tanjiroImg}
+          alt="灶门炭治郎立绘：酒红发、额头疤痕、花札耳饰、绿黑市松纹羽织，手持黑色日轮刀立于紫藤花下"
+          className="aspect-[4/5] w-full rounded-3xl border border-[#9b7ed9]/50 object-cover shadow-[0_24px_70px_rgba(0,0,0,0.65)]"
+        />
+        <p className="font-serif-cn absolute left-3 top-3 rounded-lg bg-[#0e1330]/85 px-3 py-1.5 text-sm font-bold text-[#aee6ff] backdrop-blur">
+          灶门炭治郎
+        </p>
+        <div className="absolute -bottom-6 -left-4 w-32 rotate-[-4deg] sm:w-40">
+          <img
+            src={handDemonImg}
+            alt="手鬼：多条手臂缠绕身体的巨型鬼，黄眼睛咧嘴露出尖牙"
+            className="w-full rounded-2xl border border-[#e5484d]/50 object-cover shadow-[0_16px_44px_rgba(0,0,0,0.7)]"
+          />
+          <p className="font-serif-cn absolute -right-2 -top-3 rotate-3 rounded-lg bg-[#2a0d14]/90 px-2.5 py-1 text-xs font-bold text-[#ffd94d] backdrop-blur">
+            BOSS · 手鬼
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DialogueView({ onDone, onSkip }: { onDone: () => void; onSkip: () => void }) {
+  const [idx, setIdx] = useState(0);
+  const line = DIALOGUE[idx] ?? DIALOGUE[DIALOGUE.length - 1]!;
+  const isLast = idx >= DIALOGUE.length - 1;
+
+  const advance = useCallback(() => {
+    ensureAudio();
+    sfx.ui();
+    if (isLast) onDone();
+    else setIdx((i) => i + 1);
+  }, [isLast, onDone]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === "Enter" || e.code === "Space") {
+        e.preventDefault();
+        advance();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [advance]);
+
+  return (
+    <div className="flex flex-1 flex-col justify-end pb-4">
+      <div className="pointer-events-none relative mx-auto flex w-full max-w-4xl items-end justify-between px-1">
+        <img
+          src={tanjiroImg}
+          alt="灶门炭治郎"
+          className={`w-40 rounded-t-3xl object-cover object-top transition-all duration-500 sm:w-56 ${
+            line.side === "left" ? "opacity-100" : "opacity-45 saturate-50"
+          }`}
+          style={{ aspectRatio: "4/4.4" }}
+        />
+        <img
+          src={handDemonImg}
+          alt="手鬼"
+          className={`w-40 rounded-t-3xl object-cover object-top transition-all duration-500 sm:w-56 ${
+            line.side === "right" ? "opacity-100" : "opacity-45 saturate-50"
+          }`}
+          style={{ aspectRatio: "4/4.4" }}
+        />
+      </div>
+      <div className="relative mx-auto w-full max-w-4xl rounded-3xl border border-[#9b7ed9]/50 bg-[#0a0f28]/92 p-5 shadow-[0_20px_60px_rgba(0,0,0,0.7)] backdrop-blur sm:p-7">
+        <p className={`font-serif-cn text-lg font-black ${line.side === "right" ? "text-[#ff9a9a]" : line.side === "left" ? "text-[#aee6ff]" : "text-[#c4a4ff]"}`}>
+          {line.speaker}
+        </p>
+        <p key={idx} className="dialogue-in mt-2 min-h-16 text-lg leading-relaxed text-[#eef1fb] sm:text-xl">
+          {line.text}
+        </p>
+        <div className="mt-4 flex items-center justify-between">
+          <div className="flex gap-1.5" aria-hidden>
+            {DIALOGUE.map((_, i) => (
+              <span key={i} className={`h-1.5 rounded-full transition-all ${i === idx ? "w-6 bg-[#38b6e8]" : "w-2.5 bg-[#3a4470]"}`} />
+            ))}
+          </div>
+          <div className="flex gap-3">
+            {!isLast && (
+              <button type="button" onClick={onSkip} className="min-h-11 rounded-full px-4 font-bold text-[#9aa3c4] transition hover:text-white">
+                跳过剧情
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={advance}
+              className="min-h-11 rounded-full bg-[#38b6e8] px-7 font-black text-[#06222f] transition hover:bg-[#54c8f0] active:scale-95"
+            >
+              {isLast ? "拔刀迎战" : "继续 ▸"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ResultView(props: {
+  run: { result: "victory" | "defeat"; durationMs: number };
+  stats: Stats | undefined;
+  onRetry: () => void;
+  onMenu: () => void;
+}) {
+  const victory = props.run.result === "victory";
+  const s = props.stats;
+  const isBest = victory && s?.bestTimeMs !== null && s?.bestTimeMs !== undefined && props.run.durationMs <= s.bestTimeMs;
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center py-10 text-center">
+      <img
+        src={victory ? tanjiroImg : handDemonImg}
+        alt={victory ? "灶门炭治郎" : "手鬼"}
+        className="rise-in aspect-[4/3] w-full max-w-md rounded-3xl border border-[#9b7ed9]/50 object-cover object-top shadow-[0_24px_70px_rgba(0,0,0,0.65)]"
+      />
+      <h2 className="font-serif-cn rise-in mt-7 text-4xl font-black drop-shadow-[0_4px_16px_rgba(0,0,0,0.85)] sm:text-5xl" style={{ animationDelay: "0.1s" }}>
+        {victory ? "手鬼讨伐完成" : "炭治郎倒下了"}
+      </h2>
+      <p className="rise-in mt-3 max-w-lg leading-relaxed text-[#d6dbf2]" style={{ animationDelay: "0.18s" }}>
+        {victory
+          ? "紫藤花瓣落在刀刃上。这一夜，炭治郎活着走出了藤袭山。"
+          : "红色光圈是落点预警，闪避带无敌帧；跳起来砍脖子伤害最高。再试一次——"}
+      </p>
+      <div className="rise-in mt-6 flex flex-wrap justify-center gap-x-8 gap-y-2 text-base" style={{ animationDelay: "0.26s" }}>
+        <span>本局用时 <b className="text-[#aee6ff]">{formatTime(props.run.durationMs)}</b>{isBest && <b className="ml-2 text-[#ffd94d]">新纪录!</b>}</span>
+        {s && <span>通关 <b>{s.victories}</b> / 挑战 <b>{s.attempts}</b> 次</span>}
+        {s && <span>最快通关 <b className="text-[#aee6ff]">{formatTime(s.bestTimeMs)}</b></span>}
+      </div>
+      <div className="rise-in mt-8 flex flex-wrap justify-center gap-3" style={{ animationDelay: "0.34s" }}>
+        <button type="button" onClick={props.onRetry} className="min-h-14 rounded-full bg-[#38b6e8] px-9 text-lg font-black text-[#06222f] shadow-[0_8px_30px_rgba(56,182,232,0.45)] transition hover:bg-[#54c8f0] active:scale-95">
+          {victory ? "再战一次" : "再次挑战"}
+        </button>
+        <button type="button" onClick={props.onMenu} className="min-h-14 rounded-full border border-[#9b7ed9]/60 bg-[#141b33]/70 px-7 font-bold backdrop-blur transition hover:bg-[#1d2749]/80 active:scale-95">
+          返回菜单
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function BattleView(props: {
+  muted: boolean;
+  cutin: boolean;
+  onToggleCutin: () => void;
+  onToggleMute: () => void;
+  onEnd: (result: "victory" | "defeat", durationMs: number) => void;
+  onRestart: () => void;
+  onExit: () => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const battleRef = useRef<Battle | null>(null);
+  const [paused, setPaused] = useState(false);
+  const [hud, setHud] = useState<HudState | null>(null);
+  const [cinematicKind, setCinematicKind] = useState<0 | 1 | 2>(0);
+  const cinematicRef = useRef<0 | 1 | 2>(0);
+  const video1Ref = useRef<HTMLVideoElement>(null);
+  const video2Ref = useRef<HTMLVideoElement>(null);
+  const primedRef = useRef(false);
+  const mutedRef = useRef(props.muted);
+  mutedRef.current = props.muted;
+  const bgRef = useRef<HTMLImageElement | null>(null);
+  if (!bgRef.current) {
+    const img = new Image();
+    img.src = wisteriaBg;
+    bgRef.current = img;
+  }
+
+  // iOS only lets a <video> play with sound after it has played inside a user
+  // gesture once; prime both clips (muted, instantly paused) on first input.
+  const primeVideos = useCallback(() => {
+    if (primedRef.current || cinematicRef.current !== 0) return;
+    primedRef.current = true;
+    for (const video of [video1Ref.current, video2Ref.current]) {
+      if (!video) continue;
+      video.muted = true;
+      void video
+        .play()
+        .then(() => {
+          if (cinematicRef.current === 0) {
+            video.pause();
+            video.currentTime = 0;
+          }
+          video.muted = mutedRef.current;
+        })
+        .catch(() => {
+          video.muted = mutedRef.current;
+        });
+    }
+  }, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !bgRef.current) return;
+    const battle = new Battle(canvas, bgRef.current, {
+      onEnd: props.onEnd,
+      onHud: setHud,
+      cutinEnabled: props.cutin,
+      onCinematic: (kind) => {
+        const video = kind === 1 ? video1Ref.current : video2Ref.current;
+        // not buffered yet or failed to load: engine falls back to the
+        // static key-frame cut-in instead of showing a black screen
+        if (!video || video.error || video.readyState < 3) return false;
+        try {
+          video.currentTime = 0;
+          video.muted = mutedRef.current;
+          cinematicRef.current = kind;
+          setCinematicKind(kind);
+          void video.play().catch(() => battleRef.current?.cinematicFailed());
+          return true;
+        } catch {
+          cinematicRef.current = 0;
+          setCinematicKind(0);
+          return false;
+        }
+      },
+      onCinematicEnd: () => {
+        cinematicRef.current = 0;
+        setCinematicKind(0);
+        video1Ref.current?.pause();
+        video2Ref.current?.pause();
+      },
+    });
+    battleRef.current = battle;
+    battle.start();
+    return () => {
+      battle.destroy();
+      battleRef.current = null;
+      video1Ref.current?.pause();
+      video2Ref.current?.pause();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (video1Ref.current) video1Ref.current.muted = props.muted;
+    if (video2Ref.current) video2Ref.current.muted = props.muted;
+  }, [props.muted]);
+
+  useEffect(() => {
+    battleRef.current?.setCutinEnabled(props.cutin);
+  }, [props.cutin]);
+
+  const togglePause = useCallback(() => {
+    setPaused((prev) => {
+      battleRef.current?.setPaused(!prev);
+      return !prev;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      primeVideos();
+      // any key skips the skill cinematic (held-key repeats don't count)
+      if (cinematicRef.current !== 0) {
+        if (!e.repeat) {
+          e.preventDefault();
+          battleRef.current?.skipCinematic();
+        }
+        return;
+      }
+      if (e.code === "Escape" || e.code === "KeyP") {
+        e.preventDefault();
+        togglePause();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [togglePause, primeVideos]);
+
+  const press = useCallback((name: InputName, down: boolean) => {
+    // input first: audio setup must never be able to swallow a press
+    battleRef.current?.setInput(name, down);
+    try {
+      ensureAudio();
+    } catch {
+      // sound is optional; the press already landed
+    }
+  }, []);
+
+  return (
+    <div
+      className="relative h-dvh w-full overflow-hidden bg-[#0b0e1a] text-[var(--text)]"
+      onPointerDownCapture={primeVideos}
+    >
+      <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" aria-label="藤袭山之夜战斗画面" />
+
+      {/* top-right controls */}
+      <div className="absolute right-3 top-3 z-20 flex gap-2 pt-safe">
+        <button
+          type="button"
+          onClick={props.onToggleCutin}
+          aria-label={props.cutin ? "关闭技能动画演出（特写）" : "开启技能动画演出（特写）"}
+          aria-pressed={props.cutin}
+          className={`game-btn flex h-11 items-center justify-center rounded-full border px-3.5 text-sm font-black backdrop-blur ${
+            props.cutin
+              ? "border-[#54c8f0]/80 bg-[#123a56]/85 text-[#aee6ff]"
+              : "border-[#9b7ed9]/50 bg-[#0e1330]/75 text-[#9aa3c4]"
+          }`}
+        >
+          特写{props.cutin ? "开" : "关"}
+        </button>
+        <button
+          type="button"
+          onClick={props.onToggleMute}
+          aria-label={props.muted ? "取消静音" : "静音"}
+          className="game-btn flex h-11 w-11 items-center justify-center rounded-full border border-[#9b7ed9]/50 bg-[#0e1330]/75 text-lg backdrop-blur"
+        >
+          {props.muted ? "🔇" : "🔊"}
+        </button>
+        <button
+          type="button"
+          onClick={togglePause}
+          aria-label={paused ? "继续游戏" : "暂停游戏"}
+          className="game-btn flex h-11 w-11 items-center justify-center rounded-full border border-[#9b7ed9]/50 bg-[#0e1330]/75 text-base font-black backdrop-blur"
+        >
+          {paused ? "▶" : "❚❚"}
+        </button>
+      </div>
+
+      {/* touch controls */}
+      <div className="absolute bottom-0 left-0 z-20 flex gap-3 p-4 pb-safe">
+        <TouchButton label="◀" ariaLabel="向左移动" name="left" onPress={press} className="h-16 w-16 text-2xl" />
+        <TouchButton label="▶" ariaLabel="向右移动" name="right" onPress={press} className="h-16 w-16 text-2xl" />
+      </div>
+      <div className="absolute bottom-0 right-0 z-20 flex items-end gap-2.5 p-4 pb-safe">
+        <div className="flex flex-col gap-2.5">
+          <TouchButton
+            label="壹"
+            ariaLabel="壹之型水面斩击"
+            name="skill1"
+            onPress={press}
+            className="h-14 w-14 text-lg"
+            cooldownSeconds={hud ? hud.cd1 : 0}
+            cooldownMax={hud ? hud.cd1Max : 6}
+            accent
+          />
+          <TouchButton
+            label="贰"
+            ariaLabel="贰之型水车"
+            name="skill2"
+            onPress={press}
+            className="h-14 w-14 text-lg"
+            cooldownSeconds={hud ? hud.cd2 : 0}
+            cooldownMax={hud ? hud.cd2Max : 10}
+            accent
+          />
+        </div>
+        <div className="flex flex-col gap-2.5">
+          <TouchButton label="闪" ariaLabel="闪避" name="dodge" onPress={press} className="h-14 w-14 text-lg" />
+          <TouchButton label="跳" ariaLabel="跳跃" name="jump" onPress={press} className="h-14 w-14 text-lg" />
+        </div>
+        <TouchButton label="攻" ariaLabel="普攻" name="attack" onPress={press} className="h-20 w-20 text-2xl" primary />
+      </div>
+
+      <p className="pointer-events-none absolute left-1/2 top-24 z-10 hidden -translate-x-1/2 whitespace-nowrap rounded-full border border-[#9b7ed9]/40 bg-[#0e1330]/70 px-4 py-1.5 text-sm text-[#c9d1ee] portrait:block">
+        ⟳ 横屏游玩画面更大
+      </p>
+      <p className="pointer-events-none absolute bottom-1 left-1/2 z-10 hidden -translate-x-1/2 text-xs text-[#8b93b8]/80 lg:block">
+        A/D 移动 · 空格 跳 · J 普攻 · K 闪避 · U 壹之型 · I 贰之型
+      </p>
+
+      {/* skill cinematic: always mounted so both clips stay preloaded;
+          16:9 fills landscape, letterboxes in portrait, click skips */}
+      <div
+        className={
+          cinematicKind !== 0
+            ? "absolute inset-0 z-40 bg-black"
+            : "pointer-events-none absolute inset-0 z-40 hidden bg-black"
+        }
+        onClick={() => battleRef.current?.skipCinematic()}
+        aria-hidden={cinematicKind === 0}
+      >
+        <video
+          ref={video1Ref}
+          src={skill1Clip}
+          poster={cutin1Poster}
+          preload="auto"
+          playsInline
+          aria-label="壹之型·水面斩击动画演出"
+          className={`h-full w-full object-contain ${cinematicKind === 1 ? "block" : "hidden"}`}
+          onEnded={() => battleRef.current?.finishCinematic()}
+          onError={() => battleRef.current?.cinematicFailed()}
+        />
+        <video
+          ref={video2Ref}
+          src={skill2Clip}
+          poster={cutin2Poster}
+          preload="auto"
+          playsInline
+          aria-label="贰之型·水车动画演出"
+          className={`h-full w-full object-contain ${cinematicKind === 2 ? "block" : "hidden"}`}
+          onEnded={() => battleRef.current?.finishCinematic()}
+          onError={() => battleRef.current?.cinematicFailed()}
+        />
+        {cinematicKind !== 0 && (
+          <div className="absolute bottom-0 right-0 p-4 pb-safe">
+            <button
+              type="button"
+              aria-label="跳过技能演出"
+              onClick={(e) => {
+                e.stopPropagation();
+                battleRef.current?.skipCinematic();
+              }}
+              className="game-btn min-h-11 rounded-full border border-[#9b7ed9]/60 bg-[#0e1330]/75 px-5 font-bold text-[#e8ecf5] backdrop-blur"
+            >
+              跳过 ▸
+            </button>
+          </div>
+        )}
+      </div>
+
+      {paused && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#070a1c]/78 backdrop-blur-sm">
+          <div className="dialogue-in w-full max-w-xs rounded-3xl border border-[#9b7ed9]/50 bg-[#101736]/95 p-6 text-center">
+            <h2 className="font-serif-cn text-2xl font-black">暂停</h2>
+            <div className="mt-5 flex flex-col gap-3">
+              <button type="button" onClick={togglePause} className="min-h-12 rounded-full bg-[#38b6e8] font-black text-[#06222f] active:scale-95">
+                继续战斗
+              </button>
+              <button type="button" onClick={props.onRestart} className="min-h-12 rounded-full border border-[#9b7ed9]/60 font-bold active:scale-95">
+                重新开始
+              </button>
+              <button type="button" onClick={props.onExit} className="min-h-12 rounded-full border border-[#9b7ed9]/60 font-bold active:scale-95">
+                返回菜单
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TouchButton(props: {
+  label: string;
+  ariaLabel: string;
+  name: InputName;
+  onPress: (name: InputName, down: boolean) => void;
+  className?: string;
+  /** Seconds of cooldown remaining (skill buttons); 0 = ready. */
+  cooldownSeconds?: number;
+  cooldownMax?: number;
+  accent?: boolean;
+  primary?: boolean;
+}) {
+  const cdSeconds = props.cooldownSeconds ?? 0;
+  const cdRatio = props.cooldownMax ? Math.min(1, cdSeconds / props.cooldownMax) : 0;
+  const onCooldown = cdSeconds > 0.05;
+  // Every press must visibly register, even on cooldown: pressed state is
+  // driven from JS (preventDefault can suppress :active on iOS), a cooldown
+  // press shakes and flashes the remaining seconds, and the button glows
+  // for a beat when the cooldown finishes.
+  const [pressedVisual, setPressedVisual] = useState(false);
+  const [shakeKey, setShakeKey] = useState(0);
+  const [readyFlash, setReadyFlash] = useState(false);
+  const wasOnCooldown = useRef(false);
+  useEffect(() => {
+    if (wasOnCooldown.current && !onCooldown) {
+      setReadyFlash(true);
+      const t = window.setTimeout(() => setReadyFlash(false), 650);
+      wasOnCooldown.current = false;
+      return () => window.clearTimeout(t);
+    }
+    wasOnCooldown.current = onCooldown;
+  }, [onCooldown]);
+
+  const release = () => {
+    setPressedVisual(false);
+    props.onPress(props.name, false);
+  };
+
+  return (
+    <button
+      type="button"
+      aria-label={onCooldown ? `${props.ariaLabel}（冷却中，还剩${Math.ceil(cdSeconds)}秒）` : props.ariaLabel}
+      className={`game-btn font-serif-cn relative overflow-hidden rounded-full border font-black backdrop-blur transition ${
+        props.primary
+          ? "border-[#54c8f0] bg-[#38b6e8]/85 text-[#06222f] shadow-[0_8px_26px_rgba(56,182,232,0.5)]"
+          : props.accent
+            ? onCooldown
+              ? "border-[#54c8f0]/35 bg-[#123a56]/55 text-[#7fb8d8]"
+              : "border-[#54c8f0]/80 bg-[#14507a]/85 text-[#dff4ff] shadow-[0_0_18px_rgba(84,200,240,0.45)]"
+            : "border-[#9b7ed9]/60 bg-[#141b33]/75 text-[#e8ecf5]"
+      } ${pressedVisual ? "scale-90 brightness-150" : ""} ${readyFlash ? "btn-ready" : ""} ${props.className ?? ""}`}
+      onPointerDown={(e) => {
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setPressedVisual(true);
+        if (onCooldown) setShakeKey((k) => k + 1);
+        props.onPress(props.name, true);
+      }}
+      onPointerUp={(e) => {
+        e.preventDefault();
+        release();
+      }}
+      onPointerCancel={release}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      {cdRatio > 0 && (
+        <span
+          className="absolute inset-x-0 bottom-0 bg-[#0b0e1a]/72"
+          style={{ height: `${cdRatio * 100}%` }}
+          aria-hidden
+        />
+      )}
+      <span key={shakeKey} className={`relative flex flex-col items-center leading-none ${shakeKey > 0 ? "btn-shake" : ""}`}>
+        <span>{props.label}</span>
+        {onCooldown && (
+          <span className="mt-0.5 text-[11px] font-bold tabular-nums text-[#ffd94d]" aria-hidden>
+            {cdSeconds.toFixed(1)}s
+          </span>
+        )}
+      </span>
+    </button>
+  );
+}

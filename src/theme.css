@@ -1,0 +1,139 @@
+@import "tailwindcss";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --text-4xl: 36px;
+  --text-4xl--line-height: 40px;
+  --text-5xl: 48px;
+  --text-5xl--line-height: 52px;
+}
+
+:root {
+  color-scheme: dark;
+  --bg: #0b0e1a;
+  --surface: #161c33;
+  --text: #e8ecf5;
+  --dim: #9aa3c4;
+  --border: rgba(155, 126, 217, 0.35);
+  --accent: #38b6e8;
+  --on-accent: #06222f;
+  --radius: 14px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0e1a;
+    --surface: #161c33;
+    --text: #e8ecf5;
+    --dim: #9aa3c4;
+    --border: rgba(155, 126, 217, 0.35);
+    --accent: #38b6e8;
+    --on-accent: #06222f;
+  }
+}
+
+.font-serif-cn {
+  font-family: "Noto Serif SC", "Songti SC", "STSong", serif;
+}
+
+.game-btn {
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.game-btn:active {
+  transform: scale(0.94);
+}
+
+/* Cooldown press feedback: the skill button shakes so a tap during cooldown
+   never feels ignored. */
+@keyframes btn-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-3px); }
+  40% { transform: translateX(3px); }
+  60% { transform: translateX(-2px); }
+  80% { transform: translateX(2px); }
+}
+.btn-shake {
+  animation: btn-shake 0.32s ease;
+}
+
+/* Cooldown finished: brief glow so the player sees the skill is ready. */
+@keyframes btn-ready {
+  0% { box-shadow: 0 0 0 0 rgba(84, 200, 240, 0.85); }
+  100% { box-shadow: 0 0 0 14px rgba(84, 200, 240, 0); }
+}
+.btn-ready {
+  animation: btn-ready 0.65s ease-out;
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.rise-in {
+  animation: rise-in 0.55s ease both;
+}
+
+@keyframes dialogue-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.dialogue-in {
+  animation: dialogue-in 0.3s ease both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rise-in,
+  .dialogue-in,
+  .btn-shake,
+  .btn-ready {
+    animation: none;
+  }
+}
+
+/* Static build: safe-area padding utilities (were provided by the host shell).
+   Keep controls clear of the iPhone home indicator / notch. */
+.pb-safe {
+  padding-bottom: max(1rem, env(safe-area-inset-bottom));
+}
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+html,
+body {
+  background: #0b0e1a;
+  overscroll-behavior: none;
+}
