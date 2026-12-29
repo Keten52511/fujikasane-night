@@ -1,9 +1,9 @@
 import {
   drawCutIn,
   drawHandDemon,
+  drawPlayer,
   drawSplash,
   drawSpikeHand,
-  drawTanjiro,
   drawTravellingWave,
   drawWaterWheel,
   drawWisteriaForeground,
@@ -11,7 +11,9 @@ import {
   preloadSprites,
   type BossFrame,
   type BossPose,
-  type TanjiroFrame,
+  type CharacterId,
+  type CinematicKind,
+  type PlayerFrame,
   type TanjiroPose,
 } from "./draw";
 import { sfx } from "./audio";
@@ -23,16 +25,27 @@ const ARENA_MIN = 46;
 const ARENA_MAX = 914;
 
 export type InputName = "left" | "right" | "jump" | "attack" | "dodge" | "skill1" | "skill2";
+export type { CharacterId, CinematicKind };
 
 export interface HudState {
+  character: CharacterId;
   playerHp: number;
   playerMax: number;
   bossHp: number;
   bossMax: number;
+  /** Cooldown shown on the 壹 touch button: for Giyu this is the form the
+   *  current direction/air state would trigger (柒/拾/陆), or 拾壹凪 while
+   *  both skill buttons are held. */
   cd1: number;
   cd1Max: number;
+  /** Same for the 贰 button (贰/捌/玖, or 凪 while both held). */
   cd2: number;
   cd2Max: number;
+  skill1Label: string;
+  skill2Label: string;
+  /** 拾壹凪 charge progress 0..1, -1 when not charging. */
+  charge: number;
+  nagiCd: number;
   timeMs: number;
   phase2: boolean;
 }
@@ -69,10 +82,34 @@ const SKILL2_DUR = 0.68;
 // invulnerable until the clip ends or is skipped. Clip timeline seconds:
 // skill 1 slash wave bursts at 2.15; skill 2 wheel is fully formed at 2.45
 // and ticks 4 segments 0.2s apart (17 each, same numbers as the arena wheel).
-const CLIP: Record<1 | 2, { dur: number; burst: number }> = {
+const CLIP: Record<CinematicKind, { dur: number; burst: number }> = {
   1: { dur: 4.29, burst: 2.15 },
   2: { dur: 4.42, burst: 2.45 },
+  // 义勇四段视频素材并行生成中，时长/爆发点先按炭治郎同管线估值；
+  // 视频 ended 事件为正常结束路径，此表只作安全超时与结算时刻，
+  // 素材齐后须按成片实测校准 burst。
+  g2: { dur: 4.3, burst: 2.7 },
+  g9: { dur: 4.3, burst: 2.7 },
+  g10: { dur: 4.3, burst: 2.7 },
+  g11: { dur: 4.6, burst: 3.3 },
 };
+
+/** 义勇十一型数值表（设计稿 义勇技能设计.md，用户已确认）。 */
+const GIYU_FORM = {
+  // 普攻三连：叁流流舞 / 肆击打潮(9x3) / 壹水面斩击
+  comboDmg: [16, 9, 26],
+  comboDur: [0.3, 0.4, 0.42],
+  cd: { 2: 9, 5: 12, 6: 11, 7: 6, 8: 10, 9: 12, 10: 14, 11: 45 } as Record<number, number>,
+  name: {
+    1: "壹之型 · 水面斩击", 2: "贰之型 · 水车", 3: "叁之型 · 流流舞",
+    4: "肆之型 · 击打潮", 5: "伍之型 · 干天慈雨", 6: "陆之型 · 扭转漩涡",
+    7: "柒之型 · 雫波纹突", 8: "捌之型 · 泷壶", 9: "玖之型 · 水流飞沫",
+    10: "拾之型 · 生生流转", 11: "拾壹之型 · 凪",
+  } as Record<number, string>,
+};
+const NAGI_CHARGE_TIME = 1.2;
+const CHORD_GRACE = 0.14; // 壹/贰单按判定窗：窗内另一键按下=长按凪起手
+const RAIN_WINDOW = 0.4; // 闪避结束后按攻触发伍之型的窗口
 const WATER_COLORS = ["#dff6ff", "#aee6ff", "#54c8f0", "#2f9fd8", "#ffffff"];
 interface Spike {
   x: number; warn: number; erupt: number; hitDone: boolean;
@@ -80,9 +117,9 @@ interface Spike {
 
 type BossAttack = "slam" | "sweep" | "spikes" | "lunge";
 
-const IDLE_FRAMES: TanjiroFrame[] = ["idle1", "idle2", "idle3", "idle4"];
-const RUN_FRAMES: TanjiroFrame[] = ["run1", "run2", "run3", "run4", "run5", "run6"];
-const ATK_FRAMES: TanjiroFrame[][] = [
+const IDLE_FRAMES: PlayerFrame[] = ["idle1", "idle2", "idle3", "idle4"];
+const RUN_FRAMES: PlayerFrame[] = ["run1", "run2", "run3", "run4", "run5", "run6"];
+const ATK_FRAMES: PlayerFrame[][] = [
   ["atk11", "atk12", "atk13"],
   ["atk21", "atk22", "atk23"],
   ["atk31", "atk32", "atk33"],
@@ -112,6 +149,10 @@ export class Battle {
   // fire as soon as they legally can instead of being swallowed.
   private realT = 0;
   private bufferUntil: Partial<Record<InputName, number>> = {};
+  // 义勇方向组合：按键瞬间相对手鬼的方向（+1 朝敌=前 / -1 背敌=后 / 0 无），
+  // 预输入期间松开方向也不丢组合；pressAt 供壹+贰长按判定窗计时。
+  private pressDir: Partial<Record<InputName, number>> = {};
+  private pressAt: Partial<Record<InputName, number>> = {};
   private time = 0;
   private battleMs = 0;
   private shake = 0;
@@ -125,15 +166,16 @@ export class Battle {
   private bannerKind: "info" | "skill" = "info";
   private dimAlpha = 0; // scene darkens during skill windup
   // skill cut-in: battle freezes while the key frame fills the screen
-  private cutin: { kind: 1 | 2; t: number; dur: number } | null = null;
-  private pendingSkill: 1 | 2 | null = null;
+  readonly character: CharacterId;
+  private cutin: { kind: CinematicKind; t: number; dur: number } | null = null;
+  private pendingSkill: CinematicKind | null = null;
   cutinEnabled = true;
   // animated skill cinematic: React owns the <video>, the engine owns the
   // timeline (damage at burst, skip/fail handling, safety timeout).
   private cinematic: {
-    kind: 1 | 2; t: number; ticksDone: number; anyHit: boolean; phaseTriggered: boolean;
+    kind: CinematicKind; t: number; ticksDone: number; anyHit: boolean; phaseTriggered: boolean;
   } | null = null;
-  private onCinematic: ((kind: 1 | 2) => boolean) | null = null;
+  private onCinematic: ((kind: CinematicKind) => boolean) | null = null;
   private onCinematicEnd: (() => void) | null = null;
   private flashAlpha = 0; // release flash
   private hurtVignette = 0;
@@ -157,13 +199,17 @@ export class Battle {
     attackT: -1, attackIdx: 0, attackHitDone: false, comboWindow: 0,
     dodgeT: -1, dodgeCd: 0, iframes: 0, hurtT: 0, flash: 0,
     cd1: 0, cd2: 0, skillT: -1, skillKind: 0, wheelTick: 0,
+    // 义勇：各型独立冷却（键=型号）、技能多段计数、叠层、蓄力、慈雨窗口
+    cds: {} as Record<number, number>,
+    skillTicksDone: 0, skillStack: 0, skillHitDone: false,
+    chargeT: -1, rainWindowT: 0, attackHitsDone: 0,
     skillLaunched: false, wheelRot: 0, wasGrounded: true, wheelAfterT: 0,
     // post-cinematic follow-through is visual only: skills/attacks may
     // interrupt it immediately instead of waiting out the recovery
     skillVisualOnly: false,
     runPhase: 0, sinceHurt: 99, dead: false,
   };
-  // boss
+  // boss（选义勇时构造器改为 980，狂怒阈值仍为半血）
   private b = {
     x: 720, dir: -1 as 1 | -1, hp: 760, maxHp: 760,
     state: "move" as "move" | "telegraph" | "attack" | "recover" | "roar" | "dead",
@@ -183,11 +229,12 @@ export class Battle {
     canvas: HTMLCanvasElement,
     bg: HTMLImageElement,
     opts: {
+      character?: CharacterId;
       onEnd: (result: "victory" | "defeat", durationMs: number) => void;
       onHud: (hud: HudState) => void;
       cutinEnabled?: boolean;
       /** Start the animated clip; return false if it is not ready to play. */
-      onCinematic?: (kind: 1 | 2) => boolean;
+      onCinematic?: (kind: CinematicKind) => boolean;
       onCinematicEnd?: () => void;
     },
   ) {
@@ -198,6 +245,14 @@ export class Battle {
     this.bg = bg;
     this.onEnd = opts.onEnd;
     this.onHud = opts.onHud;
+    this.character = opts.character ?? "tanjiro";
+    if (this.character === "giyu") {
+      // 水柱：HP150；Boss 980 平衡一局时长（用户确认口径）
+      this.p.hp = 150;
+      this.p.maxHp = 150;
+      this.b.hp = 980;
+      this.b.maxHp = 980;
+    }
     this.cutinEnabled = opts.cutinEnabled ?? true;
     this.onCinematic = opts.onCinematic ?? null;
     this.onCinematicEnd = opts.onCinematicEnd ?? null;
@@ -220,6 +275,10 @@ export class Battle {
       cd1: Math.round(this.p.cd1 * 10) / 10, cd2: Math.round(this.p.cd2 * 10) / 10,
       skillVisualOnly: this.p.skillVisualOnly,
       combo: this.combo, bossRecoil: Math.round(this.b.recoil),
+      character: this.character,
+      cds: { ...this.p.cds },
+      charge: this.p.chargeT >= 0 ? Math.round((this.p.chargeT / NAGI_CHARGE_TIME) * 100) / 100 : -1,
+      rainWindow: Math.round(this.p.rainWindowT * 100) / 100,
       buffered: (["skill1", "skill2", "attack", "dodge", "jump"] as InputName[]).filter(
         (n) => (this.bufferUntil[n] ?? 0) > this.realT,
       ),
@@ -262,7 +321,16 @@ export class Battle {
 
   setInput(name: InputName, down: boolean) {
     if (down) {
-      if (!this.held.has(name)) this.pressed.add(name);
+      if (!this.held.has(name)) {
+        this.pressed.add(name);
+        if (name === "skill1" || name === "skill2" || name === "attack") {
+          // 方向组合以按键时状态为准：相对手鬼，前=+1 后=-1
+          const move = (this.held.has("right") ? 1 : 0) - (this.held.has("left") ? 1 : 0);
+          const toward = this.b.x >= this.p.x ? 1 : -1;
+          this.pressDir[name] = move === 0 ? 0 : move === toward ? 1 : -1;
+          this.pressAt[name] = this.realT;
+        }
+      }
       this.held.add(name);
       if (name !== "left" && name !== "right") {
         this.bufferUntil[name] = this.realT + 0.5;
@@ -344,8 +412,7 @@ export class Battle {
       // Cooldowns keep ticking through the clip (6s/10s mean 6s/10s, not
       // clip-length + cooldown) and the HUD keeps refreshing so the skill
       // buttons visibly count down instead of looking dead.
-      this.p.cd1 = Math.max(0, this.p.cd1 - rawDt);
-      this.p.cd2 = Math.max(0, this.p.cd2 - rawDt);
+      this.tickCooldowns(rawDt);
       this.tickHud(rawDt);
       // Safety net only: the video 'ended' event normally finishes the clip.
       // If playback stalls and no event arrives, never freeze the battle.
@@ -357,14 +424,13 @@ export class Battle {
     if (this.cutin) {
       this.cutin.t += rawDt;
       this.pressed.clear();
-      this.p.cd1 = Math.max(0, this.p.cd1 - rawDt);
-      this.p.cd2 = Math.max(0, this.p.cd2 - rawDt);
+      this.tickCooldowns(rawDt);
       this.tickHud(rawDt);
       if (this.cutin.t >= this.cutin.dur) {
         const kind = this.pendingSkill;
         this.cutin = null;
         this.pendingSkill = null;
-        if (kind) this.activateSkill(kind);
+        if (kind) this.activateByKind(kind);
       }
       return;
     }
@@ -385,7 +451,10 @@ export class Battle {
     this.tickCombo(rawDt);
     this.flashAlpha = Math.max(0, this.flashAlpha - rawDt * 1.1);
     // dim holds through the 壹之型 windup, then releases with the slash
-    const winding = this.p.skillT >= 0 && this.p.skillKind === 1 && !this.p.skillLaunched;
+    const winding =
+      (this.p.skillT >= 0 && this.p.skillKind === 1 && !this.p.skillLaunched && this.character === "tanjiro") ||
+      this.p.chargeT >= 0 ||
+      (this.character === "giyu" && this.p.skillKind === 11 && this.p.skillT > 0);
     this.dimAlpha = clamp(this.dimAlpha + (winding ? rawDt * 1.6 : -rawDt * 2.4), 0, 0.34);
     for (const s of this.splashes) s.t += dt;
     this.splashes = this.splashes.filter((s) => s.t < s.dur);
@@ -431,20 +500,69 @@ export class Battle {
     if (this.rings.length > 12) this.rings.shift();
   }
 
-  private hud(): HudState {
+  private tickCooldowns(dt: number) {
+    this.p.cd1 = Math.max(0, this.p.cd1 - dt);
+    this.p.cd2 = Math.max(0, this.p.cd2 - dt);
+    for (const k of Object.keys(this.p.cds)) {
+      const form = Number(k);
+      this.p.cds[form] = Math.max(0, (this.p.cds[form] ?? 0) - dt);
+    }
+  }
+
+  private giyuCd(form: number): number {
+    return this.p.cds[form] ?? 0;
+  }
+
+  /** Form each skill button would trigger right now (HUD display only;
+   *  actual casts use the direction captured at press time). */
+  private contextualForms(): { form1: number; form2: number } {
+    const move = (this.held.has("right") ? 1 : 0) - (this.held.has("left") ? 1 : 0);
+    const toward = this.b.x >= this.p.x ? 1 : -1;
+    const rel = move === 0 ? 0 : move === toward ? 1 : -1;
     return {
+      form1: rel > 0 ? 10 : rel < 0 ? 6 : 7,
+      form2: !this.p.grounded ? 8 : rel > 0 ? 9 : 2,
+    };
+  }
+
+  private hud(): HudState {
+    const base = {
+      character: this.character,
       playerHp: Math.max(0, Math.ceil(this.p.hp)), playerMax: this.p.maxHp,
       bossHp: Math.max(0, Math.ceil(this.b.hp)), bossMax: this.b.maxHp,
-      cd1: Math.max(0, this.p.cd1), cd1Max: 6,
-      cd2: Math.max(0, this.p.cd2), cd2Max: 10,
+      charge: this.p.chargeT >= 0 ? clamp(this.p.chargeT / NAGI_CHARGE_TIME, 0, 1) : -1,
+      nagiCd: this.character === "giyu" ? this.giyuCd(11) : 0,
       timeMs: Math.round(this.battleMs), phase2: this.b.phase2,
+    };
+    if (this.character !== "giyu") {
+      return {
+        ...base,
+        cd1: Math.max(0, this.p.cd1), cd1Max: 6,
+        cd2: Math.max(0, this.p.cd2), cd2Max: 10,
+        skill1Label: "壹之型 · 水面斩击", skill2Label: "贰之型 · 水车",
+      };
+    }
+    // both skill buttons held (or charging): both buttons show 凪 cooldown
+    if ((this.held.has("skill1") && this.held.has("skill2")) || this.p.chargeT >= 0) {
+      const cd = this.giyuCd(11);
+      return {
+        ...base, cd1: cd, cd1Max: GIYU_FORM.cd[11]!, cd2: cd, cd2Max: GIYU_FORM.cd[11]!,
+        skill1Label: "拾壹之型 · 凪（长按壹+贰）", skill2Label: "拾壹之型 · 凪（长按壹+贰）",
+      };
+    }
+    const { form1, form2 } = this.contextualForms();
+    return {
+      ...base,
+      cd1: this.giyuCd(form1), cd1Max: GIYU_FORM.cd[form1]!,
+      cd2: this.giyuCd(form2), cd2Max: GIYU_FORM.cd[form2]!,
+      skill1Label: GIYU_FORM.name[form1]!, skill2Label: GIYU_FORM.name[form2]!,
     };
   }
 
   private updatePlayer(dt: number) {
     const p = this.p;
-    p.cd1 = Math.max(0, p.cd1 - dt);
-    p.cd2 = Math.max(0, p.cd2 - dt);
+    this.tickCooldowns(dt);
+    p.rainWindowT = Math.max(0, p.rainWindowT - dt);
     p.wheelAfterT = Math.max(0, p.wheelAfterT - dt);
     p.dodgeCd = Math.max(0, p.dodgeCd - dt);
     p.iframes = Math.max(0, p.iframes - dt);
@@ -474,6 +592,11 @@ export class Battle {
       p.attackT = -1;
       p.skillT = -1;
       p.skillVisualOnly = false;
+      if (p.chargeT >= 0) {
+        // 闪避可主动取消凪蓄力（不进冷却）
+        p.chargeT = -1;
+        this.floaters.push({ x: p.x, y: p.y - 150, vy: -40, life: 0.8, text: "蓄力取消", color: "#9aa3c4", size: 17 });
+      }
       sfx.dodge();
       this.burst(p.x, p.y - 40, 10, "#9fd8f2", 130, "spark");
       this.droplets(p.x - p.dir * 20, p.y - 46, 8, 170, -p.dir, 30);
@@ -481,13 +604,35 @@ export class Battle {
     if (p.dodgeT >= 0) {
       p.dodgeT -= dt;
       p.vx = p.dir * 730;
-      if (p.dodgeT < 0) p.vx = 0;
+      if (p.dodgeT < 0) {
+        p.vx = 0;
+        // 伍之型窗口：闪避结束后 0.4s 内按攻
+        if (this.character === "giyu") p.rainWindowT = RAIN_WINDOW;
+      }
+    } else if (p.chargeT >= 0) {
+      p.vx = 0; // 蓄力扎根
+    } else if (this.character === "giyu" && p.skillT >= 0 && p.skillKind >= 5) {
+      // 义勇型位移（判定/伤害在 updateGiyuArenaSkill）
+      const age = this.giyuSkillDur(p.skillKind) - p.skillT;
+      // 玖/拾突进越过手鬼后止步续斩，避免穿身后后段全部落空
+      const passedBoss = (p.x - this.b.x) * p.dir > 50;
+      p.vx =
+        p.skillKind === 7 ? (age < 0.18 ? p.dir * 760 : 0)
+        : p.skillKind === 9 ? (passedBoss ? 0 : p.dir * 600)
+        : p.skillKind === 10 ? (passedBoss ? 0 : p.dir * 430)
+        : p.skillKind === 5 ? (age < 0.2 ? p.dir * 380 : 0)
+        : p.skillKind === 8 ? p.dir * 240
+        : 0; // 陆漩涡 / 拾壹凪 原地
+      if (p.skillKind === 8) p.vy = Math.max(p.vy, 820); // 泷壶下劈
     } else if (p.skillT >= 0 && p.skillKind === 2) {
       // water wheel: surge forward, hover
       p.vx = p.dir * 400;
       p.vy = Math.min(p.vy, 60);
     } else if (!busy || !p.grounded) {
-      const speed = p.grounded ? 305 : 285;
+      const speed =
+        this.character === "giyu"
+          ? p.grounded ? 335 : 310 // 义勇移速略快（设计值）
+          : p.grounded ? 305 : 285;
       p.vx = moveDir * speed;
       if (moveDir !== 0 && p.attackT < 0) p.dir = moveDir as 1 | -1;
     } else {
@@ -495,7 +640,7 @@ export class Battle {
     }
 
     // jump
-    if (this.want("jump") && p.grounded && p.dodgeT < 0) {
+    if (this.want("jump") && p.grounded && p.dodgeT < 0 && p.chargeT < 0) {
       this.consume("jump");
       p.vy = -800;
       p.grounded = false;
@@ -511,16 +656,20 @@ export class Battle {
     const skillFree =
       p.skillT < 0 ||
       p.skillVisualOnly ||
-      (p.skillKind === 1 && p.skillLaunched) ||
+      (this.character === "tanjiro" && p.skillKind === 1 && p.skillLaunched) ||
       (p.skillKind === 2 && p.skillT < SKILL2_DUR / 2);
-    if (this.want("skill1") && p.cd1 <= 0 && skillFree && p.dodgeT < 0 && this.endTimer < 0) {
+    if (this.character === "giyu") {
+      this.updateGiyuSkillInput(skillFree, dt);
+    } else if (this.want("skill1") && p.cd1 <= 0 && skillFree && p.dodgeT < 0 && this.endTimer < 0) {
       this.consume("skill1");
       this.requestSkill(1);
     } else if (this.want("skill2") && p.cd2 <= 0 && skillFree && p.dodgeT < 0 && this.endTimer < 0) {
       this.consume("skill2");
       this.requestSkill(2);
     }
-    if (p.skillT >= 0) {
+    if (p.skillT >= 0 && this.character === "giyu" && p.skillKind >= 5) {
+      this.updateGiyuArenaSkill(dt);
+    } else if (p.skillT >= 0) {
       p.skillT -= dt;
       if (p.skillKind === 1) {
         const age = SKILL1_DUR - p.skillT;
@@ -580,7 +729,7 @@ export class Battle {
           p.wheelTick = 0.17;
           const dx = (this.b.x - p.x) * p.dir;
           if (dx > -95 && dx < 135 && Math.abs(p.y - GROUND_Y) < 190) {
-            this.damageBoss(17, p.x + p.dir * 60, p.y - 90, false);
+            this.damageBoss(this.character === "giyu" ? 18 : 17, p.x + p.dir * 60, p.y - 90, false);
             this.addSplash(p.x + p.dir * 92, p.y - 96, 182, 0.38);
             this.droplets(p.x + p.dir * 86, p.y - 96, 14, 320, p.dir, 80);
             sfx.splashHit(false);
@@ -598,7 +747,19 @@ export class Battle {
     // normal attack combo (3 hits); buffered presses chain the combo and may
     // interrupt the post-cinematic follow-through
     p.comboWindow = Math.max(0, p.comboWindow - dt);
-    if (this.want("attack") && p.attackT < 0 && (p.skillT < 0 || p.skillVisualOnly) && p.dodgeT < 0) {
+    // 伍之型·干天慈雨：闪避后 0.4s 内按攻（冷却中则退回普通普攻，不吞输入）
+    if (
+      this.character === "giyu" && this.want("attack") && p.rainWindowT > 0 &&
+      this.giyuCd(5) <= 0 && p.attackT < 0 && (p.skillT < 0 || p.skillVisualOnly) &&
+      p.dodgeT < 0 && p.chargeT < 0 && this.endTimer < 0
+    ) {
+      this.consume("attack");
+      p.rainWindowT = 0;
+      this.castGiyuForm(5);
+    } else if (
+      this.want("attack") && p.attackT < 0 && (p.skillT < 0 || p.skillVisualOnly) &&
+      p.dodgeT < 0 && p.chargeT < 0
+    ) {
       this.consume("attack");
       p.skillT = -1;
       p.skillKind = 0;
@@ -606,26 +767,39 @@ export class Battle {
       if (p.comboWindow <= 0) p.attackIdx = 0;
       p.attackT = 0;
       p.attackHitDone = false;
+      p.attackHitsDone = 0;
       if (moveDir !== 0) p.dir = moveDir as 1 | -1;
       if (p.attackIdx === 2) sfx.swingHeavy();
       else sfx.swing();
       this.droplets(p.x + p.dir * 58, p.y - 102, p.attackIdx === 2 ? 16 : 9, 260, p.dir, 40);
-      if (p.grounded) p.x = clamp(p.x + p.dir * 14, ARENA_MIN, ARENA_MAX);
+      // 义勇叁之型起手为位移斩，壹之型收尾小突进；炭治郎维持 14px
+      const step =
+        this.character === "giyu" ? (p.attackIdx === 0 ? 32 : p.attackIdx === 2 ? 20 : 12) : 14;
+      if (p.grounded) p.x = clamp(p.x + p.dir * step, ARENA_MIN, ARENA_MAX);
     }
     if (p.attackT >= 0) {
-      const durations = [0.3, 0.3, 0.42];
+      const durations = this.character === "giyu" ? GIYU_FORM.comboDur : [0.3, 0.3, 0.42];
       const dur = durations[p.attackIdx] ?? 0.3;
       p.attackT += dt;
-      const active = p.attackT > dur * 0.32 && p.attackT < dur * 0.78;
-      if (active && !p.attackHitDone) {
+      // 义勇肆之型为 9x3 三段潮斩，其余普攻段单次结算
+      const hitCount = this.character === "giyu" && p.attackIdx === 1 ? 3 : 1;
+      const thresholds = hitCount === 3 ? [0.3, 0.52, 0.74] : [0.32];
+      while (
+        p.attackHitsDone < hitCount &&
+        p.attackT > dur * (thresholds[p.attackHitsDone] ?? 0.32) &&
+        p.attackT < dur * 0.92
+      ) {
+        p.attackHitsDone += 1;
         const dx = (this.b.x - p.x) * p.dir;
         const reach = p.attackIdx === 2 ? 148 : 132;
         if (dx > -30 && dx < reach && p.y > GROUND_Y - 235) {
           p.attackHitDone = true;
           const crit = p.y < GROUND_Y - 85; // airborne strike at the neck
-          const dmg = [15, 17, 24][p.attackIdx] ?? 15;
+          const dmg =
+            (this.character === "giyu" ? GIYU_FORM.comboDmg : [15, 17, 24])[p.attackIdx] ?? 15;
           this.damageBoss(crit ? dmg * 1.6 : dmg, p.x + p.dir * 78, p.y - (crit ? 118 : 78), crit);
           this.hitstop = Math.max(this.hitstop, p.attackIdx === 2 ? 0.07 : 0.045);
+          if (hitCount === 3) this.addSplash(p.x + p.dir * 86, p.y - 88, 150, 0.32);
         }
       }
       if (p.attackT >= dur) {
@@ -640,6 +814,26 @@ export class Battle {
     p.x = clamp(p.x + p.vx * dt, ARENA_MIN, ARENA_MAX);
     p.y += p.vy * dt;
     if (p.y >= GROUND_Y) {
+      if (
+        this.character === "giyu" && p.skillKind === 8 && p.skillT >= 0 &&
+        !p.skillVisualOnly && !p.wasGrounded
+      ) {
+        // 捌之型·泷壶落地冲击：瀑布砸地，范围内 34
+        p.skillT = -1;
+        p.skillKind = 0;
+        this.addSplash(p.x, GROUND_Y - 18, 330, 0.55, 0.5);
+        this.addRing(p.x, GROUND_Y + 4, 190, 0.55);
+        this.addRing(p.x, GROUND_Y + 4, 260, 0.7, 0.08);
+        this.droplets(p.x, GROUND_Y - 10, 42, 380, 0, 420);
+        this.shake = Math.max(this.shake, 7);
+        sfx.splashHit(true);
+        if (Math.abs(this.b.x - p.x) < 215) {
+          this.damageBoss(34, this.b.x - p.dir * 40, GROUND_Y - 110, false);
+          this.hitstop = Math.max(this.hitstop, 0.08);
+        } else {
+          this.floaters.push({ x: p.x + p.dir * 90, y: p.y - 130, vy: -46, life: 0.9, text: "未命中", color: "#9aa3c4", size: 19 });
+        }
+      }
       if (!p.wasGrounded && p.vy > 300) {
         this.burst(p.x, GROUND_Y, 7, "#8f83c4", 90, "circle");
         // water-wheel landing: foam splash flattened on the ground
@@ -665,7 +859,21 @@ export class Battle {
    * fall back to the static key-frame cut-in, then the arena skill. With
    * 特写 off: the arena skill fires immediately with its name banner.
    */
-  private requestSkill(kind: 1 | 2) {
+  private chargeCinematicCd(kind: CinematicKind, refund = false) {
+    if (kind === 1) this.p.cd1 = refund ? 0 : 6;
+    else if (kind === 2) this.p.cd2 = refund ? 0 : 10;
+    else {
+      const form = Number(kind.slice(1));
+      this.p.cds[form] = refund ? 0 : GIYU_FORM.cd[form]!;
+    }
+  }
+
+  private activateByKind(kind: CinematicKind) {
+    if (kind === 1 || kind === 2) this.activateSkill(kind);
+    else this.activateGiyuArena(Number(kind.slice(1)));
+  }
+
+  private requestSkill(kind: CinematicKind) {
     if (this.cutinEnabled && !this.cutin && !this.cinematic) {
       if (this.onCinematic?.(kind)) {
         this.cinematic = { kind, t: 0, ticksDone: 0, anyHit: false, phaseTriggered: false };
@@ -674,8 +882,7 @@ export class Battle {
         this.p.skillKind = 0;
         this.p.skillVisualOnly = false;
         this.p.vx = 0;
-        if (kind === 1) this.p.cd1 = 6;
-        else this.p.cd2 = 10;
+        this.chargeCinematicCd(kind);
         // invulnerable for the whole clip plus a beat to re-orient
         this.p.iframes = Math.max(this.p.iframes, CLIP[kind].dur + 0.6);
         return;
@@ -690,7 +897,7 @@ export class Battle {
       sfx.cutin();
       return;
     }
-    this.activateSkill(kind);
+    this.activateByKind(kind);
   }
 
   /** Settle every damage segment whose burst moment has arrived. */
@@ -714,20 +921,48 @@ export class Battle {
       }
       return;
     }
-    // skill 2: 4 wheel segments; simulate the forward surge the arena wheel
-    // would make, so range/facing still matter the same way.
-    while (c.ticksDone < 4 && (all || c.t >= burst + c.ticksDone * 0.2)) {
-      const simX = p.x + p.dir * c.ticksDone * 72;
-      const dx = (this.b.x - simX) * p.dir;
-      if (dx > -95 && dx < 150 && Math.abs(p.y - GROUND_Y) < 200) {
+    if (c.kind === "g11") {
+      // 拾壹之型·凪：静水领域后终结一斩 90（须面向手鬼且在领域射程内）
+      if (c.ticksDone > 0 || (!all && c.t < burst)) return;
+      c.ticksDone = 1;
+      const dx = (this.b.x - p.x) * p.dir;
+      if (dx > -90 && dx < 560) {
         c.anyHit = true;
-        this.damageBoss(17, this.b.x - p.dir * 40, p.y - 96 - c.ticksDone * 14, false);
+        this.damageBoss(90, this.b.x - p.dir * 46, p.y - 118, false);
+        this.addSplash(this.b.x - p.dir * 40, p.y - 110, 380, 0.55);
+        this.addRing(p.x, GROUND_Y + 4, 330, 0.8);
+        this.droplets(this.b.x - p.dir * 40, p.y - 110, 40, 440, p.dir, 170);
+        this.shake = Math.max(this.shake, 8);
+      } else {
+        this.floaters.push({ x: p.x + p.dir * 130, y: p.y - 130, vy: -46, life: 0.9, text: "未命中", color: "#9aa3c4", size: 20 });
+      }
+      return;
+    }
+    // 多段型：贰水车 18x4 / 玖水流飞沫 12x5 / 拾生生流转 14x4 起叠层 +2/段。
+    // 模拟场上突进位移，距离/朝向判定与竞技场版一致。
+    const seg =
+      c.kind === "g9" ? { count: 5, dmg: 12, step: 92, reach: 165, interval: 0.18, stack: 0 }
+      : c.kind === "g10" ? { count: 4, dmg: 14, step: 64, reach: 160, interval: 0.22, stack: 2 }
+      : { count: 4, dmg: c.kind === "g2" ? 18 : 17, step: 72, reach: 150, interval: 0.2, stack: 0 };
+    while (c.ticksDone < seg.count && (all || c.t >= burst + c.ticksDone * seg.interval)) {
+      // 玖/拾竞技场版越过手鬼 50px 后止步续斩（updatePlayer passedBoss），
+      // 视频模拟同理封顶位移，否则玖后两段必穿身落空（实测只中 3/5 段）。
+      const travel = c.ticksDone * seg.step;
+      const capped =
+        c.kind === "g9" || c.kind === "g10"
+          ? Math.min(travel, Math.max(0, (this.b.x - p.x) * p.dir + 50))
+          : travel;
+      const simX = p.x + p.dir * capped;
+      const dx = (this.b.x - simX) * p.dir;
+      if (dx > -95 && dx < seg.reach && Math.abs(p.y - GROUND_Y) < 200) {
+        c.anyHit = true;
+        this.damageBoss(seg.dmg + seg.stack * c.ticksDone, this.b.x - p.dir * 40, p.y - 96 - c.ticksDone * 14, false);
         this.addSplash(this.b.x - p.dir * 34, p.y - 96, 200, 0.42);
         this.droplets(this.b.x - p.dir * 34, p.y - 96, 16, 330, p.dir, 90);
       }
       c.ticksDone += 1;
     }
-    if (c.ticksDone >= 4 && !c.anyHit) {
+    if (c.ticksDone >= seg.count && !c.anyHit) {
       c.anyHit = true; // only report the whiff once
       this.floaters.push({ x: p.x + p.dir * 130, y: p.y - 130, vy: -46, life: 0.9, text: "未命中", color: "#9aa3c4", size: 20 });
     }
@@ -757,6 +992,18 @@ export class Battle {
       p.skillLaunched = true;
       this.projectiles.push({ x: p.x + p.dir * 92, y: p.y - 100, dir: p.dir, life: 0.8, age: 0, hitDone: true });
       this.droplets(p.x + p.dir * 70, p.y - 100, 20, 300, p.dir, 60);
+    } else if (kind === "g9" || kind === "g10" || kind === "g11") {
+      // 义勇视频型收尾：纯视觉续动，伤害已在片内结算（ticksDone 拉满防竞技场补段）
+      p.skillKind = Number(kind.slice(1));
+      p.skillT = kind === "g11" ? 0.55 : 0.4;
+      p.skillTicksDone = 99;
+      if (kind === "g11") {
+        this.addRing(p.x, GROUND_Y + 4, 300, 0.8);
+        this.droplets(p.x, p.y - 60, 26, 200, 0, 120);
+      } else {
+        this.droplets(p.x + p.dir * 60, p.y - 90, 22, 300, p.dir, 70);
+        this.addSplash(p.x + p.dir * 80, p.y - 92, 210, 0.4);
+      }
     } else {
       p.skillT = 0.42;
       p.skillKind = 2;
@@ -795,8 +1042,7 @@ export class Battle {
       this.cinematic = null;
       // cooldown was charged at cast time; refund it so the fallback arena
       // skill charges it exactly once
-      if (kind === 1) this.p.cd1 = 0;
-      else this.p.cd2 = 0;
+      this.chargeCinematicCd(kind, true);
       this.cutin = { kind, t: 0, dur: 0.88 };
       this.pendingSkill = kind;
       this.p.iframes = Math.max(this.p.iframes, 1.15);
@@ -821,7 +1067,8 @@ export class Battle {
     } else {
       p.skillT = SKILL2_DUR;
       p.skillKind = 2;
-      p.cd2 = 10;
+      if (this.character === "giyu") p.cds[2] = GIYU_FORM.cd[2]!;
+      else p.cd2 = 10;
       p.wheelTick = 0;
       if (p.grounded) p.vy = -330;
       p.grounded = false;
@@ -829,6 +1076,296 @@ export class Battle {
       sfx.waterWheel();
       this.droplets(p.x, p.y - 30, 26, 240, 0, 180);
       this.addSplash(p.x, GROUND_Y - 16, 230, 0.42, 0.45);
+    }
+  }
+
+
+  // ---------------- 义勇十一型 ----------------
+  private giyuSkillDur(form: number): number {
+    switch (form) {
+      case 2: return SKILL2_DUR;
+      case 5: return 0.45;
+      case 6: return 0.85;
+      case 7: return 0.42;
+      case 8: return 0.95;
+      case 9: return 0.78;
+      case 10: return 0.88;
+      case 11: return 3.0; // 静水领域 3 秒，结束终结斩
+      default: return 0.5;
+    }
+  }
+
+  /**
+   * 义勇技能输入判定（触控/键盘同逻辑，方向以按键时相对手鬼为准）：
+   * - 壹：前=拾 / 后=陆 / 无方向=柒（地面；空中按下预输入，落地释放）
+   * - 贰：空中=捌 / 前=玖 / 无方向·后=贰
+   * - 壹+贰同时按住：长按蓄力拾壹凪。单按有 0.14s 判定窗（松开即放、
+   *   窗内另一键按下转蓄力），凪冷却中不设窗、单按立即释放。
+   * 蓄力规则：双键持续按住满 1.2s 自动释放；松开任一键取消（不进
+   * 冷却）；受击打断（不进冷却，见 damagePlayer）；闪避可主动取消；
+   * 蓄力中扎根，不可移动/跳跃/普攻。冷却中点按由按钮抖动+秒数反馈
+   * （HUD 上下文冷却），预输入缓冲沿用 want()。
+   */
+  private updateGiyuSkillInput(skillFree: boolean, dt: number) {
+    const p = this.p;
+    if (this.endTimer >= 0 || p.dead) return;
+
+    // 蓄力进行中
+    if (p.chargeT >= 0) {
+      if (!this.held.has("skill1") || !this.held.has("skill2")) {
+        p.chargeT = -1;
+        this.consume("skill1");
+        this.consume("skill2");
+        this.floaters.push({ x: p.x, y: p.y - 150, vy: -40, life: 0.8, text: "蓄力取消", color: "#9aa3c4", size: 17 });
+        return;
+      }
+      p.chargeT += dt;
+      // 静水收束：水滴向刀身汇聚，越接近满蓄越密
+      const k = clamp(p.chargeT / NAGI_CHARGE_TIME, 0, 1);
+      for (let i = 0; i < 2 + Math.floor(k * 3); i++) {
+        const a = rand(0, Math.PI * 2);
+        const r = rand(80, 170);
+        const sx = p.x + Math.cos(a) * r;
+        const sy = p.y - 92 + Math.sin(a) * r * 0.6;
+        this.particles.push({
+          x: sx, y: sy,
+          vx: (p.x + p.dir * 30 - sx) * 2.6,
+          vy: (p.y - 100 - sy) * 2.6,
+          life: 0, maxLife: 0.38, size: rand(2.4, 5),
+          color: WATER_COLORS[Math.floor(Math.random() * 3)] ?? "#aee6ff",
+          gravity: 0, shape: i === 0 ? "mist" : "drop",
+        });
+      }
+      if (p.chargeT >= NAGI_CHARGE_TIME) {
+        p.chargeT = -1;
+        this.consume("skill1");
+        this.consume("skill2");
+        this.castGiyuForm(11);
+      }
+      return;
+    }
+
+    if (p.dodgeT >= 0) return;
+
+    // 双键同按 -> 蓄力起手（另一键已按住时再按一键同理）
+    const bothHeld = this.held.has("skill1") && this.held.has("skill2");
+    if (bothHeld && (this.want("skill1") || this.want("skill2"))) {
+      if (!skillFree) return; // 动作中：预输入保留，空闲后自动起蓄
+      this.consume("skill1");
+      this.consume("skill2");
+      if (this.giyuCd(11) > 0) {
+        this.floaters.push({
+          x: p.x, y: p.y - 150, vy: -44, life: 1.0,
+          text: `凪冷却中 ${this.giyuCd(11).toFixed(1)}s`, color: "#ffd94d", size: 19,
+        });
+        return;
+      }
+      if (!p.grounded) {
+        this.floaters.push({ x: p.x, y: p.y - 150, vy: -44, life: 0.9, text: "凪需在地面蓄力", color: "#9aa3c4", size: 18 });
+        return;
+      }
+      p.attackT = -1;
+      p.skillT = -1;
+      p.skillKind = 0;
+      p.skillVisualOnly = false;
+      p.dir = this.b.x >= p.x ? 1 : -1;
+      p.chargeT = 0;
+      this.showBanner("拾壹之型 · 凪 — 蓄力", 1.1, "skill");
+      sfx.cutin();
+      return;
+    }
+
+    // 单键技能
+    for (const name of ["skill1", "skill2"] as InputName[]) {
+      if (!this.want(name)) continue;
+      const other: InputName = name === "skill1" ? "skill2" : "skill1";
+      // 长按判定窗：地面、凪可用、按键未松开且未超时，先等另一键
+      if (
+        p.grounded && this.giyuCd(11) <= 0 &&
+        this.held.has(name) && !this.held.has(other) &&
+        this.realT - (this.pressAt[name] ?? 0) < CHORD_GRACE
+      ) {
+        continue;
+      }
+      const rel = this.pressDir[name] ?? 0;
+      let form: number;
+      if (name === "skill1") {
+        if (!p.grounded) continue; // 壹组地面型：预输入等落地
+        form = rel > 0 ? 10 : rel < 0 ? 6 : 7;
+      } else {
+        form = !p.grounded ? 8 : rel > 0 ? 9 : 2;
+      }
+      if (this.giyuCd(form) > 0 || !skillFree) continue; // 缓冲等待
+      this.consume(name);
+      this.castGiyuForm(form);
+      break;
+    }
+  }
+
+  /** 视频型（贰/玖/拾/拾壹）走全屏演出管线，其余竞技场释放。 */
+  private castGiyuForm(form: number) {
+    const p = this.p;
+    if (form === 6) {
+      // 陆之型原地漩涡：保持面向手鬼
+      p.dir = this.b.x >= p.x ? 1 : -1;
+    } else if (form !== 5) {
+      p.dir = this.b.x >= p.x ? 1 : -1;
+    }
+    if (form === 2 || form === 9 || form === 10 || form === 11) {
+      this.requestSkill(`g${form}` as CinematicKind);
+    } else {
+      this.activateGiyuArena(form);
+    }
+  }
+
+  /** 竞技场版释放（特写关 / 视频未缓冲回退 / 非视频型共用）。 */
+  private activateGiyuArena(form: number) {
+    const p = this.p;
+    if (form === 2) {
+      this.activateSkill(2); // 水车轮体与炭治郎同管线，伤害 18x4 / CD9
+      if (!this.cutinEnabled) this.showBanner("水之呼吸 贰之型 · 水车", 1.15, "skill");
+      return;
+    }
+    p.attackT = -1;
+    p.skillVisualOnly = false;
+    p.skillKind = form;
+    p.skillT = this.giyuSkillDur(form);
+    p.skillTicksDone = 0;
+    p.skillStack = 0;
+    p.skillHitDone = false;
+    p.wheelTick = 0;
+    p.cds[form] = GIYU_FORM.cd[form]!;
+    if (!this.cutinEnabled || form === 5 || form === 6 || form === 7 || form === 8) {
+      this.showBanner(`水之呼吸 ${GIYU_FORM.name[form]}`, 1.15, "skill");
+    }
+    if (form === 7) {
+      sfx.waterSlash();
+      this.droplets(p.x + p.dir * 50, p.y - 100, 16, 320, p.dir, 30);
+    } else if (form === 6) {
+      sfx.waterWheel();
+      this.addRing(p.x, GROUND_Y + 4, 210, 0.6);
+    } else if (form === 8) {
+      sfx.waterSlash();
+      p.vy = Math.max(p.vy, 700);
+    } else if (form === 5) {
+      sfx.waterSlash();
+    } else if (form === 9 || form === 10) {
+      sfx.waterWheel();
+      this.droplets(p.x, p.y - 60, 24, 280, p.dir, 90);
+    } else if (form === 11) {
+      sfx.cutin();
+      this.addRing(p.x, GROUND_Y + 4, 320, 0.9);
+      this.floaters.push({ x: p.x, y: p.y - 160, vy: -36, life: 1.4, text: "静水领域 · 敌攻无效", color: "#aee6ff", size: 19 });
+    }
+  }
+
+  /** 义勇竞技场型逐帧结算（伍/陆/柒/捌/玖/拾/拾壹）。 */
+  private updateGiyuArenaSkill(dt: number) {
+    const p = this.p;
+    const form = p.skillKind;
+    const dur = this.giyuSkillDur(form);
+    p.skillT -= dt;
+    const age = dur - p.skillT;
+    const dx = (this.b.x - p.x) * p.dir;
+
+    if (!p.skillVisualOnly) {
+      if (form === 7) {
+        // 柒之型·雫波纹突：30，命中打断手鬼蓄力（telegraph）
+        if (age < 0.2) this.droplets(p.x - p.dir * 30, p.y - 100, 3, 200, -p.dir, 10);
+        if (!p.skillHitDone && age >= 0.12) {
+          p.skillHitDone = true;
+          if (dx > -20 && dx < 215 && p.y > GROUND_Y - 235) {
+            this.damageBoss(30, p.x + p.dir * 84, p.y - 104, false);
+            this.addRing(p.x + p.dir * 90, p.y - 100, 86, 0.4);
+            this.addSplash(p.x + p.dir * 92, p.y - 102, 210, 0.4);
+            this.hitstop = Math.max(this.hitstop, 0.07);
+            this.shake = Math.max(this.shake, 4.5);
+            if (this.b.state === "telegraph") {
+              this.b.state = "recover";
+              this.b.stateT = 0;
+              this.floaters.push({ x: this.b.x, y: GROUND_Y - 270, vy: -52, life: 1.1, text: "打断蓄力!", color: "#ffd94d", size: 22 });
+            }
+          }
+        }
+      } else if (form === 6) {
+        // 陆之型·扭转漩涡：10x5，拉扯手鬼向漩涡中心
+        p.wheelRot -= dt * 15 * p.dir;
+        p.wheelTick -= dt;
+        this.droplets(p.x + rand(-90, 90), p.y - rand(10, 150), 4, 260, -p.dir, 160);
+        if (p.wheelTick <= 0 && p.skillTicksDone < 5) {
+          p.wheelTick = 0.17;
+          p.skillTicksDone += 1;
+          if (Math.abs(this.b.x - p.x) < 250) {
+            this.damageBoss(10, this.b.x - p.dir * 36, p.y - 96, false);
+            const anchor = p.x + p.dir * 135;
+            this.b.x = clamp(this.b.x + clamp(anchor - this.b.x, -30, 30), 120, 860);
+            this.addSplash(this.b.x - p.dir * 30, p.y - 96, 180, 0.36);
+          }
+        }
+      } else if (form === 5) {
+        // 伍之型·干天慈雨：20，命中回血 12，柔光水幕
+        this.droplets(p.x + rand(-40, 70) * p.dir, p.y - rand(40, 150), 3, 90, 0, -30);
+        if (!p.skillHitDone && age >= 0.16) {
+          p.skillHitDone = true;
+          if (dx > -30 && dx < 165 && p.y > GROUND_Y - 235) {
+            this.damageBoss(20, p.x + p.dir * 80, p.y - 100, false);
+            const healed = Math.min(12, p.maxHp - p.hp);
+            p.hp += healed;
+            this.floaters.push({ x: p.x, y: p.y - 146, vy: -50, life: 1.1, text: `干天慈雨 +${Math.round(healed)}`, color: "#8ff2b0", size: 19 });
+            this.burst(p.x, p.y - 80, 18, "#8ff2b0", 130, "spark");
+            this.addSplash(p.x + p.dir * 84, p.y - 100, 190, 0.42);
+          }
+        }
+      } else if (form === 8) {
+        // 捌之型·泷壶：瀑布水柱拖尾，落地冲击在物理段结算 34
+        this.droplets(p.x + rand(-26, 26), p.y - rand(60, 190), 6, 160, 0, -260);
+      } else if (form === 9 || form === 10) {
+        // 玖 12x5 / 拾 14x4 起每段叠层 +2
+        if (form === 10) p.wheelRot += dt * 16 * p.dir;
+        p.wheelTick -= dt;
+        this.droplets(p.x - p.dir * 40, p.y - 90, 4, 280, -p.dir, 60);
+        const count = form === 9 ? 5 : 4;
+        if (p.wheelTick <= 0 && p.skillTicksDone < count) {
+          p.wheelTick = form === 9 ? 0.156 : 0.22;
+          const tick = p.skillTicksDone;
+          p.skillTicksDone += 1;
+          // 背侧下限 -95 与视频版一致：突进止步时已越过手鬼约 65px，
+          // 手鬼还会反向走开，-70 会让玖后两段漂出判定（实测只中 3/5）。
+          if (dx > -95 && dx < 175 && p.y > GROUND_Y - 235) {
+            const dmg = form === 9 ? 12 : 14 + 2 * tick;
+            this.damageBoss(dmg, p.x + p.dir * 76, p.y - 96 - tick * 10, false);
+            this.addSplash(p.x + p.dir * 84, p.y - 96, 185, 0.36);
+            this.hitstop = Math.max(this.hitstop, 0.03);
+          }
+        }
+      } else if (form === 11) {
+        // 拾壹之型·凪（竞技场版）：领域内敌攻无效（damagePlayer 拦截），
+        // 期满终结斩 90；水面涟漪周期扩散
+        p.wheelTick -= dt;
+        if (p.wheelTick <= 0) {
+          p.wheelTick = 0.55;
+          this.addRing(p.x, GROUND_Y + 4, 300, 0.85);
+        }
+        this.droplets(p.x + rand(-150, 150), GROUND_Y - rand(0, 26), 2, 60, 0, 90);
+        if (p.skillT <= 0 && !p.skillHitDone) {
+          p.skillHitDone = true;
+          if (dx > -90 && dx < 560) {
+            p.x = clamp(this.b.x - p.dir * 112, ARENA_MIN, ARENA_MAX);
+            this.damageBoss(90, this.b.x - p.dir * 46, p.y - 118, false);
+            this.addSplash(this.b.x - p.dir * 40, p.y - 110, 380, 0.55);
+            this.shake = Math.max(this.shake, 8);
+            this.hitstop = Math.max(this.hitstop, 0.1);
+            sfx.splashHit(true);
+          } else {
+            this.floaters.push({ x: p.x + p.dir * 130, y: p.y - 130, vy: -46, life: 0.9, text: "未命中", color: "#9aa3c4", size: 20 });
+          }
+        }
+      }
+    }
+
+    if (p.skillT < 0) {
+      p.skillKind = 0;
+      p.skillVisualOnly = false;
     }
   }
 
@@ -901,7 +1438,21 @@ export class Battle {
 
   private damagePlayer(dmg: number, fromX: number) {
     const p = this.p;
-    if (p.dead || p.iframes > 0 || this.endTimer >= 0) return;
+    if (p.dead || this.endTimer >= 0) return;
+    // 拾壹之型·凪静水领域：敌攻无效化（竞技场版；视频版靠冻结+无敌）
+    if (this.character === "giyu" && p.skillKind === 11 && p.skillT > 0 && !p.skillVisualOnly) {
+      this.addRing(p.x, p.y - 92, 120, 0.45);
+      this.floaters.push({ x: p.x, y: p.y - 158, vy: -42, life: 0.85, text: "凪 · 无效", color: "#aee6ff", size: 19 });
+      return;
+    }
+    if (p.iframes > 0) return;
+    if (p.chargeT >= 0) {
+      // 受击打断凪蓄力（不进冷却，可重新长按）
+      p.chargeT = -1;
+      this.consume("skill1");
+      this.consume("skill2");
+      this.floaters.push({ x: p.x, y: p.y - 166, vy: -44, life: 1.0, text: "蓄力被打断", color: "#ff9a9a", size: 19 });
+    }
     p.hp -= dmg;
     this.combo = 0;
     this.comboTimer = 0;
@@ -929,7 +1480,7 @@ export class Battle {
       this.endResult = "defeat";
       this.endTimer = 2.0;
       window.setTimeout(() => sfx.defeat(), 500);
-      this.showBanner("炭治郎倒下了……", 2.2);
+      this.showBanner(this.character === "giyu" ? "义勇倒下了……" : "炭治郎倒下了……", 2.2);
     }
   }
 
@@ -1375,6 +1926,48 @@ export class Battle {
     // boss
     drawHandDemon(g, this.bossPose());
 
+    // 陆之型漩涡 / 拾之型旋转突进：水轮特效（漩涡反向、略小）
+    if (
+      this.character === "giyu" && this.p.skillT >= 0 &&
+      (this.p.skillKind === 6 || this.p.skillKind === 10)
+    ) {
+      const fade = clamp(this.p.skillT / 0.16, 0, 1);
+      drawWaterWheel(
+        g, this.p.x, this.p.y - 92,
+        this.p.skillKind === 6 ? 300 : 330, this.p.wheelRot, 0.85 * fade,
+      );
+    }
+    // 伍之型慈雨柔光 / 拾壹凪静水领域 / 蓄力收束光
+    if (
+      this.character === "giyu" &&
+      (this.p.chargeT >= 0 ||
+        (this.p.skillT >= 0 && (this.p.skillKind === 5 || this.p.skillKind === 11)))
+    ) {
+      const isRain = this.p.skillKind === 5 && this.p.skillT >= 0;
+      const k = this.p.chargeT >= 0 ? clamp(this.p.chargeT / NAGI_CHARGE_TIME, 0, 1) : 1;
+      const r = isRain ? 150 : 190 + k * 130;
+      const aura = g.createRadialGradient(this.p.x, this.p.y - 92, 6, this.p.x, this.p.y - 92, r);
+      aura.addColorStop(0, isRain ? "rgba(160,242,196,0.30)" : `rgba(174,230,255,${0.16 + k * 0.2})`);
+      aura.addColorStop(0.6, isRain ? "rgba(120,220,190,0.12)" : "rgba(84,200,240,0.10)");
+      aura.addColorStop(1, "rgba(84,200,240,0)");
+      g.save();
+      g.globalCompositeOperation = "lighter";
+      g.fillStyle = aura;
+      g.beginPath();
+      g.arc(this.p.x, this.p.y - 92, r, 0, Math.PI * 2);
+      g.fill();
+      g.restore();
+      if (!isRain) {
+        // 静水水面：脚下椭圆涟漪边界
+        g.save();
+        g.strokeStyle = `rgba(174,230,255,${0.35 + k * 0.4})`;
+        g.lineWidth = 2.2;
+        g.beginPath();
+        g.ellipse(this.p.x, GROUND_Y + 4, 150 + k * 170, 20 + k * 14, 0, 0, Math.PI * 2);
+        g.stroke();
+        g.restore();
+      }
+    }
     // water wheel behind/around the flipping swordsman (drawn under him so
     // his silhouette stays readable inside the hollow ring)
     if (this.p.skillT >= 0 && this.p.skillKind === 2) {
@@ -1402,7 +1995,38 @@ export class Battle {
       g.restore();
     }
     // player
-    drawTanjiro(g, this.playerPose());
+    drawPlayer(g, this.playerPose());
+    // 凪蓄力条（头顶）：满 1.2s 自动释放，松开/受击/闪避取消
+    if (this.p.chargeT >= 0) {
+      const k = clamp(this.p.chargeT / NAGI_CHARGE_TIME, 0, 1);
+      const bw = 118;
+      const bx = this.p.x - bw / 2;
+      const by = this.p.y - 252;
+      g.save();
+      g.fillStyle = "rgba(6,8,18,0.75)";
+      g.beginPath();
+      g.roundRect(bx - 2, by - 2, bw + 4, 15, 6);
+      g.fill();
+      const grad = g.createLinearGradient(bx, by, bx + bw, by);
+      grad.addColorStop(0, "#54c8f0");
+      grad.addColorStop(1, "#ffffff");
+      g.fillStyle = grad;
+      g.beginPath();
+      g.roundRect(bx, by, bw * k, 11, 5);
+      g.fill();
+      g.strokeStyle = "rgba(174,230,255,0.9)";
+      g.lineWidth = 1.4;
+      g.beginPath();
+      g.roundRect(bx - 2, by - 2, bw + 4, 15, 6);
+      g.stroke();
+      g.textAlign = "center";
+      g.font = "800 16px 'Noto Serif SC','Songti SC',serif";
+      g.fillStyle = "#dff4ff";
+      g.shadowColor = "rgba(0,0,0,0.85)";
+      g.shadowBlur = 5;
+      g.fillText("拾壹之型 · 凪", this.p.x, by - 9);
+      g.restore();
+    }
     // front lip of the wheel sweeping past him (thin, mostly transparent)
     if (this.p.skillT >= 0 && this.p.skillKind === 2) {
       const fade = clamp(this.p.skillT / 0.14, 0, 1);
@@ -1598,7 +2222,7 @@ export class Battle {
     const p = this.p;
     // 4-frame breathing idle (2.8s cycle); frames carry the motion, so
     // code bob/squash stays near-neutral to avoid double movement.
-    let frame: TanjiroFrame = IDLE_FRAMES[Math.floor(this.time / 0.7) % 4]!;
+    let frame: PlayerFrame = IDLE_FRAMES[Math.floor(this.time / 0.7) % 4]!;
     let lean = Math.sin(this.time * 2.2) * 0.006;
     let bob = 0;
     let squashY = 1;
@@ -1649,7 +2273,7 @@ export class Battle {
         };
       }
     } else if (p.attackT >= 0) {
-      const durations = [0.3, 0.3, 0.42];
+      const durations = this.character === "giyu" ? GIYU_FORM.comboDur : [0.3, 0.3, 0.42];
       const dur = durations[p.attackIdx] ?? 0.3;
       const k = clamp(p.attackT / dur, 0, 1);
       const swing = Math.sin(k * Math.PI);
@@ -1674,6 +2298,51 @@ export class Battle {
       bob = -Math.abs(Math.sin(phase)) * 2;
       squashY = 1;
     }
+    if (this.character === "giyu" && !p.dead) {
+      if (p.chargeT >= 0) {
+        // 凪蓄力：静立收束，越接近满蓄压得越低
+        const k = clamp(p.chargeT / NAGI_CHARGE_TIME, 0, 1);
+        frame = "idle1";
+        lean = -0.05 * k;
+        bob = 6 * k;
+        squashY = 1 - 0.09 * k;
+        trail = null;
+        spin = null;
+      } else if (p.skillT >= 0 && p.skillKind >= 5) {
+        const dur = this.giyuSkillDur(p.skillKind);
+        const age = dur - p.skillT;
+        const k = clamp(age / dur, 0, 1);
+        if (p.skillKind === 7) {
+          frame = k < 0.3 ? "thrust1" : k < 0.68 ? "thrust2" : "thrust3";
+          lean = 0.16;
+          lungeX = Math.sin(k * Math.PI) * 26;
+          trail = { rot: -0.06, alpha: Math.sin(k * Math.PI) * 0.8, w: 330, x: 96, y: -102 };
+        } else if (p.skillKind === 6) {
+          frame = (["vortex1", "vortex2", "vortex3"] as PlayerFrame[])[Math.floor(age / 0.14) % 3]!;
+          lean = 0.04;
+        } else if (p.skillKind === 5) {
+          frame = k < 0.32 ? "rain1" : k < 0.7 ? "rain2" : "rain3";
+          lean = 0.08;
+          lungeX = Math.sin(k * Math.PI) * 18;
+        } else if (p.skillKind === 8) {
+          frame = p.vy < 500 ? "falls1" : "falls2";
+          lean = 0.14;
+        } else if (p.skillKind === 9) {
+          const seq = ATK_FRAMES[Math.floor(age / 0.13) % 3]!;
+          frame = seq[1]!;
+          lean = 0.18;
+          trail = { rot: -0.2, alpha: 0.75, w: 340, x: 84, y: -100 };
+        } else if (p.skillKind === 10) {
+          frame = "jump2";
+          spin = age * 16;
+        } else if (p.skillKind === 11) {
+          frame = "idle1";
+          lean = 0;
+          bob = 0;
+          squashY = 1;
+        }
+      }
+    }
     if (p.hurtT > 0 && !p.dead) {
       frame = p.hurtT > 0.16 ? "hurt1" : "hurt2";
       lean = -0.16;
@@ -1683,7 +2352,7 @@ export class Battle {
     }
     const blink = p.iframes > 0.25 && p.dodgeT < 0 && !p.dead && Math.floor(this.time * 16) % 2 === 0;
     return {
-      x: p.x, y: p.y, dir: p.dir, time: this.time,
+      x: p.x, y: p.y, dir: p.dir, time: this.time, character: this.character,
       frame, bob, lean, squashY, lungeX, trail,
       flash: p.flash, alpha: blink ? 0.45 : 1, spin,
     };
@@ -1773,17 +2442,34 @@ export class Battle {
     g.fillStyle = "#e8ecf5";
     g.shadowColor = "rgba(0,0,0,0.8)";
     g.shadowBlur = 5;
-    g.fillText("灶门炭治郎", 22, 32);
+    g.fillText(this.character === "giyu" ? "富冈义勇 · 水柱" : "灶门炭治郎", 22, 32);
     g.shadowBlur = 0;
-    this.bar(g, 22, 40, 300, 15, p.hp / p.maxHp, p.hp > 38 ? "#3ecf7a" : "#e5484d");
+    this.bar(g, 22, 40, 300, 15, p.hp / p.maxHp, p.hp > (this.character === "giyu" ? 45 : 38) ? "#3ecf7a" : "#e5484d");
     g.font = "600 13px system-ui, sans-serif";
     g.fillStyle = "rgba(232,236,245,0.9)";
     g.fillText(`${Math.max(0, Math.ceil(p.hp))} / ${p.maxHp}`, 330, 53);
 
     // skill cooldown chips under HP
-    this.skillChip(g, 22, 64, "壹", "水面斩击", p.cd1, 6);
-    this.skillChip(g, 128, 64, "贰", "水车", p.cd2, 10);
-    this.skillChip(g, 234, 64, "闪", "闪避", p.dodgeCd, 0.85);
+    if (this.character === "giyu") {
+      const { form1, form2 } = this.contextualForms();
+      const short = (f: number) => GIYU_FORM.name[f]!.split("· ")[1] ?? "";
+      this.skillChip(g, 22, 64, "壹", short(form1), this.giyuCd(form1), GIYU_FORM.cd[form1]!);
+      this.skillChip(g, 128, 64, "贰", short(form2), this.giyuCd(form2), GIYU_FORM.cd[form2]!);
+      this.skillChip(g, 234, 64, "伍", "干天慈雨", this.giyuCd(5), GIYU_FORM.cd[5]!);
+      this.skillChip(g, 340, 64, "凪", p.chargeT >= 0 ? "蓄力中" : "拾壹", this.giyuCd(11), GIYU_FORM.cd[11]!);
+      // 组合提示（常显小字，不遮战斗区）
+      g.textAlign = "left";
+      g.font = "600 12.5px system-ui, sans-serif";
+      g.fillStyle = "rgba(201,209,238,0.88)";
+      g.shadowColor = "rgba(0,0,0,0.8)";
+      g.shadowBlur = 4;
+      g.fillText("前+壹拾 · 后+壹陆 · 前+贰玖 · 空中贰捌 · 闪后攻伍 · 长按壹+贰凪", 22, 116);
+      g.shadowBlur = 0;
+    } else {
+      this.skillChip(g, 22, 64, "壹", "水面斩击", p.cd1, 6);
+      this.skillChip(g, 128, 64, "贰", "水车", p.cd2, 10);
+      this.skillChip(g, 234, 64, "闪", "闪避", p.dodgeCd, 0.85);
+    }
 
     // hit combo (right side; pops on each hit, timer bar drains in 2.5s)
     if (this.combo >= 2) {

@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Battle, type HudState, type InputName } from "./game/engine";
+import {
+  Battle,
+  type CharacterId,
+  type CinematicKind,
+  type HudState,
+  type InputName,
+} from "./game/engine";
 import { ensureAudio, setMuted as setAudioMuted, sfx } from "./game/audio";
 import tanjiroImg from "./assets/tanjiro.webp";
+import giyuImg from "./assets/giyu.webp";
 import handDemonImg from "./assets/hand-demon.webp";
 import wisteriaBg from "./assets/wisteria-scene-v2.webp";
 import { preloadSprites } from "./game/draw";
@@ -9,6 +16,10 @@ import skill1Clip from "./assets/skill1-cinematic.mp4";
 import skill2Clip from "./assets/skill2-cinematic.mp4";
 import cutin1Poster from "./assets/cutin-skill1.webp";
 import cutin2Poster from "./assets/cutin-skill2.webp";
+import giyuSkill2Clip from "./assets/giyu-skill2-cinematic.mp4";
+import giyuSkill9Clip from "./assets/giyu-skill9-cinematic.mp4";
+import giyuSkill10Clip from "./assets/giyu-skill10-cinematic.mp4";
+import giyuSkill11Clip from "./assets/giyu-skill11-cinematic.mp4";
 
 type Stats = {
   attempts: number;
@@ -19,6 +30,8 @@ type Stats = {
 };
 
 const STATS_KEY = "fujikasane-night-stats-v1";
+// 战绩按角色分开存；旧键即炭治郎战绩（兼容归炭治郎），义勇用新键
+const statsKey = (c: CharacterId) => (c === "giyu" ? `${STATS_KEY}-giyu` : STATS_KEY);
 const EMPTY_STATS: Stats = {
   attempts: 0,
   victories: 0,
@@ -27,9 +40,9 @@ const EMPTY_STATS: Stats = {
   lastDurationMs: null,
 };
 
-function loadStats(): Stats {
+function loadStats(character: CharacterId): Stats {
   try {
-    const raw = localStorage.getItem(STATS_KEY);
+    const raw = localStorage.getItem(statsKey(character));
     if (!raw) return EMPTY_STATS;
     const parsed = JSON.parse(raw) as Partial<Stats>;
     return {
@@ -44,9 +57,9 @@ function loadStats(): Stats {
   }
 }
 
-function saveStats(stats: Stats) {
+function saveStats(character: CharacterId, stats: Stats) {
   try {
-    localStorage.setItem(STATS_KEY, JSON.stringify(stats));
+    localStorage.setItem(statsKey(character), JSON.stringify(stats));
   } catch {
     // storage unavailable (private mode etc.): the game still runs
   }
@@ -59,12 +72,38 @@ function formatTime(ms: number | null): string {
   return `${Math.floor(secs / 60)}分${String(secs % 60).padStart(2, "0")}秒`;
 }
 
-const DIALOGUE: { speaker: string; side: "left" | "right" | "none"; text: string }[] = [
+type DialogueLine = { speaker: string; side: "left" | "right" | "none"; text: string };
+const DIALOGUE: DialogueLine[] = [
   { speaker: "旁白", side: "none", text: "最终选拔之夜。藤袭山紫藤花开，山中囚着一只活了数十年的异形之鬼——手鬼。" },
   { speaker: "手鬼", side: "right", text: "嘿嘿嘿……花札耳饰的小鬼，又是鳞泷的弟子。他的弟子，我已经吃掉十三个了。" },
   { speaker: "灶门炭治郎", side: "left", text: "（这股气味浓得让人喘不过气……但是，我不能在这里停下。）" },
   { speaker: "灶门炭治郎", side: "left", text: "为了祢豆子，为了不再让任何人失去家人——我一定要活着回去！" },
   { speaker: "手鬼", side: "right", text: "来吧，小鬼！让我看看，你的脖子到底有多硬！" },
+];
+
+const DIALOGUE_GIYU: DialogueLine[] = [
+  { speaker: "旁白", side: "none", text: "藤袭山紫藤花开。这一夜踏入山中的，不是选拔的少年，而是水柱——富冈义勇。" },
+  { speaker: "手鬼", side: "right", text: "嘿嘿嘿……柱？柱的肉，一定比鳞泷的弟子们更补！" },
+  { speaker: "富冈义勇", side: "left", text: "……吵死了。" },
+  { speaker: "富冈义勇", side: "left", text: "生杀予夺之权，不在他人手中。水之呼吸——全十一型，葬送你。" },
+  { speaker: "手鬼", side: "right", text: "来啊！让我看看柱的脖子，到底有多硬！" },
+];
+
+const CHARACTERS: {
+  id: CharacterId; name: string; role: string; desc: string; img: string; alt: string;
+}[] = [
+  {
+    id: "tanjiro", name: "灶门炭治郎", role: "最终选拔 · 少年剑士",
+    desc: "壹之型水面斩击 + 贰之型水车，均衡好上手",
+    img: tanjiroImg,
+    alt: "灶门炭治郎立绘：酒红发、额头疤痕、花札耳饰、绿黑市松纹羽织，手持黑色日轮刀立于紫藤花下",
+  },
+  {
+    id: "giyu", name: "富冈义勇", role: "水柱 · 全十一型",
+    desc: "方向组合 + 长按拾壹凪，技能多、单发克制",
+    img: giyuImg,
+    alt: "富冈义勇立绘：黑发低马尾、左红右黄绿龟甲纹拼色羽织，冷峻持刀立于紫藤花下",
+  },
 ];
 
 export function App() {
@@ -76,31 +115,49 @@ export function App() {
   const [showHelp, setShowHelp] = useState(false);
   const recordedRef = useRef(false);
 
-  const [stats, setStats] = useState<Stats>(loadStats);
+  const [character, setCharacter] = useState<CharacterId>(() =>
+    localStorage.getItem("wisteria-character") === "giyu" ? "giyu" : "tanjiro",
+  );
+  const [statsByChar, setStatsByChar] = useState<Record<CharacterId, Stats>>(() => ({
+    tanjiro: loadStats("tanjiro"),
+    giyu: loadStats("giyu"),
+  }));
+  const stats = statsByChar[character];
 
-  const recordRun = useCallback((result: "victory" | "defeat", durationMs: number) => {
-    setStats((prev) => {
-      const next: Stats = {
-        attempts: prev.attempts + 1,
-        victories: prev.victories + (result === "victory" ? 1 : 0),
-        bestTimeMs:
-          result === "victory"
-            ? prev.bestTimeMs === null
-              ? durationMs
-              : Math.min(prev.bestTimeMs, durationMs)
-            : prev.bestTimeMs,
-        lastResult: result,
-        lastDurationMs: durationMs,
-      };
-      saveStats(next);
-      return next;
-    });
+  const selectCharacter = useCallback((c: CharacterId) => {
+    ensureAudio();
+    sfx.ui();
+    setCharacter(c);
+    localStorage.setItem("wisteria-character", c);
   }, []);
+
+  const recordRun = useCallback(
+    (result: "victory" | "defeat", durationMs: number) => {
+      setStatsByChar((prev) => {
+        const cur = prev[character];
+        const next: Stats = {
+          attempts: cur.attempts + 1,
+          victories: cur.victories + (result === "victory" ? 1 : 0),
+          bestTimeMs:
+            result === "victory"
+              ? cur.bestTimeMs === null
+                ? durationMs
+                : Math.min(cur.bestTimeMs, durationMs)
+              : cur.bestTimeMs,
+          lastResult: result,
+          lastDurationMs: durationMs,
+        };
+        saveStats(character, next);
+        return { ...prev, [character]: next };
+      });
+    },
+    [character],
+  );
 
   const clearStats = useCallback(() => {
-    saveStats(EMPTY_STATS);
-    setStats(EMPTY_STATS);
-  }, []);
+    saveStats(character, EMPTY_STATS);
+    setStatsByChar((prev) => ({ ...prev, [character]: EMPTY_STATS }));
+  }, [character]);
 
   // decode all battle sprites while the player is in the menu/dialogue,
   // so the first battle frame never waits on image loading
@@ -145,7 +202,8 @@ export function App() {
   if (screen === "battle") {
     return (
       <BattleView
-        key={battleKey}
+        key={`${battleKey}-${character}`}
+        character={character}
         muted={muted}
         cutin={cutin}
         onToggleCutin={() => setCutinState((c) => !c)}
@@ -163,10 +221,16 @@ export function App() {
       {/* skill cinematics preload during menu/dialogue so casting never waits */}
       <video src={skill1Clip} preload="auto" muted playsInline aria-hidden tabIndex={-1} className="hidden" />
       <video src={skill2Clip} preload="auto" muted playsInline aria-hidden tabIndex={-1} className="hidden" />
+      <video src={giyuSkill2Clip} preload="auto" muted playsInline aria-hidden tabIndex={-1} className="hidden" />
+      <video src={giyuSkill9Clip} preload="auto" muted playsInline aria-hidden tabIndex={-1} className="hidden" />
+      <video src={giyuSkill10Clip} preload="auto" muted playsInline aria-hidden tabIndex={-1} className="hidden" />
+      <video src={giyuSkill11Clip} preload="auto" muted playsInline aria-hidden tabIndex={-1} className="hidden" />
       <div className="absolute inset-0 bg-gradient-to-b from-[#0b0e1a]/55 via-[#0b0e1a]/35 to-[#0b0e1a]/88" />
       <div className="relative mx-auto flex min-h-dvh w-full max-w-6xl flex-col px-4 pb-safe pt-4 sm:px-8">
         {screen === "menu" && (
           <MenuView
+            character={character}
+            onSelectCharacter={selectCharacter}
             stats={stats}
             statsLoading={false}
             muted={muted}
@@ -178,9 +242,12 @@ export function App() {
             clearing={false}
           />
         )}
-        {screen === "dialogue" && <DialogueView onDone={startBattle} onSkip={startBattle} />}
+        {screen === "dialogue" && (
+          <DialogueView character={character} onDone={startBattle} onSkip={startBattle} />
+        )}
         {screen === "result" && lastRun && (
           <ResultView
+            character={character}
             run={lastRun}
             stats={stats}
             onRetry={startBattle}
@@ -193,6 +260,8 @@ export function App() {
 }
 
 function MenuView(props: {
+  character: CharacterId;
+  onSelectCharacter: (c: CharacterId) => void;
   stats: Stats | undefined;
   statsLoading: boolean;
   muted: boolean;
@@ -213,8 +282,9 @@ function MenuView(props: {
           藤袭山之夜
         </h1>
         <p className="mt-4 max-w-xl text-base leading-relaxed text-[#d6dbf2]">
-          最终选拔之夜，灶门炭治郎独自面对多臂手鬼。用水之呼吸壹之型与贰之型，
-          在紫藤花下斩断它的脖子。含开场对话一局约 5–8 分钟。
+          {props.character === "giyu"
+            ? "水柱富冈义勇踏入藤袭山，以水之呼吸全十一型对多臂手鬼——方向组合出招，长按壹+贰蓄力拾壹之型·凪。选义勇时手鬼血量提升。含开场对话一局约 5–8 分钟。"
+            : "最终选拔之夜，灶门炭治郎独自面对多臂手鬼。用水之呼吸壹之型与贰之型，在紫藤花下斩断它的脖子。含开场对话一局约 5–8 分钟。"}
         </p>
 
         <div className="mt-7 flex flex-wrap items-center gap-3">
@@ -247,6 +317,7 @@ function MenuView(props: {
           <div className="dialogue-in mt-5 max-w-xl rounded-2xl border border-[#9b7ed9]/40 bg-[#0e1330]/85 p-5 text-sm leading-7 backdrop-blur">
             <p><b className="text-[#aee6ff]">电脑键盘</b>：A/D 或 ←/→ 移动 · 空格/W 跳跃 · J 普攻（三连段）· K/Shift 闪避（无敌帧）· U 壹之型·水面斩击 · I 贰之型·水车 · Esc/P 暂停</p>
             <p><b className="text-[#aee6ff]">手机触控</b>：左下 ◀ ▶ 移动，右下按钮普攻 / 跳 / 闪 / 壹 / 贰，横屏体验更佳。</p>
+            <p><b className="text-[#aee6ff]">义勇全十一型</b>：普攻三连=叁流流舞→肆击打潮→壹水面斩击；壹=柒雫波纹突（打断蓄力），按住朝手鬼方向+壹=拾生生流转，背向+壹=陆扭转漩涡；贰=贰水车，朝向+贰=玖水流飞沫，空中贰=捌泷壶；闪避后立刻按攻=伍干天慈雨（命中回血）；同时按住壹+贰蓄力 1.2 秒=拾壹凪（松开/受击/闪避取消蓄力）。方向以按键瞬间为准，键盘 U/I + A/D 同理。</p>
             <p><b className="text-[#ffd94d]">诀窍</b>：跳起来砍中手鬼脖子是弱点暴击；红色光圈是落点预警，闪避或跳开；6 秒不受击会靠全集中呼吸缓慢回血。手鬼半血狂怒后出招更快，但会给你回一口气。放技能会全屏播放带喊招的动画演出，伤害在爆发点结算，点击任意处或按键可跳过（右上角「特写」可关，关后立即释放）。技能按钮带冷却秒数，冷却中点按会抖动提示；提前点按会被预输入记住，冷却一好或动作一结束立即释放，动画刚切回时也能马上接下一个技能。</p>
           </div>
         )}
@@ -256,7 +327,7 @@ function MenuView(props: {
             <span>战绩读取中…</span>
           ) : s && s.attempts > 0 ? (
             <>
-              <span>挑战 <b className="text-white">{s.attempts}</b> 次</span>
+              <span>{props.character === "giyu" ? "义勇" : "炭治郎"}挑战 <b className="text-white">{s.attempts}</b> 次</span>
               <span>通关 <b className="text-white">{s.victories}</b> 次</span>
               <span>最快通关 <b className="text-[#aee6ff]">{formatTime(s.bestTimeMs)}</b></span>
               {confirmClear ? (
@@ -282,23 +353,52 @@ function MenuView(props: {
         <p className="mt-8 text-xs text-[#8b93b8]">私人非商用同人作品 · 画面为 AI 重绘、音效为程序合成，不含原作素材</p>
       </div>
 
-      <div className="rise-in relative mx-auto mt-8 w-full max-w-sm shrink-0 lg:mt-0 lg:max-w-md" style={{ animationDelay: "0.12s" }}>
-        <img
-          src={tanjiroImg}
-          alt="灶门炭治郎立绘：酒红发、额头疤痕、花札耳饰、绿黑市松纹羽织，手持黑色日轮刀立于紫藤花下"
-          className="aspect-[4/5] w-full rounded-3xl border border-[#9b7ed9]/50 object-cover shadow-[0_24px_70px_rgba(0,0,0,0.65)]"
-        />
-        <p className="font-serif-cn absolute left-3 top-3 rounded-lg bg-[#0e1330]/85 px-3 py-1.5 text-sm font-bold text-[#aee6ff] backdrop-blur">
-          灶门炭治郎
-        </p>
-        <div className="absolute -bottom-6 -left-4 w-32 rotate-[-4deg] sm:w-40">
+      <div className="rise-in relative mx-auto mt-8 w-full max-w-md shrink-0 lg:mt-0" style={{ animationDelay: "0.12s" }}>
+        <p className="font-serif-cn mb-3 text-sm font-bold tracking-[0.3em] text-[#c4a4ff]">选择剑士</p>
+        <div className="grid grid-cols-2 gap-3" role="radiogroup" aria-label="选择角色">
+          {CHARACTERS.map((c) => {
+            const selected = props.character === c.id;
+            return (
+              <button
+                key={c.id}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                onClick={() => props.onSelectCharacter(c.id)}
+                className={`group overflow-hidden rounded-3xl border text-left backdrop-blur transition active:scale-[0.98] ${
+                  selected
+                    ? "border-[#54c8f0] shadow-[0_0_0_2px_rgba(84,200,240,0.85),0_18px_50px_rgba(56,182,232,0.35)]"
+                    : "border-[#9b7ed9]/45 opacity-80 hover:opacity-100"
+                }`}
+              >
+                <span className="relative block">
+                  <img src={c.img} alt={c.alt} className="aspect-[4/5] w-full object-cover" />
+                  {selected && (
+                    <span className="font-serif-cn absolute right-2 top-2 rounded-lg bg-[#38b6e8] px-2.5 py-1 text-xs font-black text-[#06222f]">
+                      出战
+                    </span>
+                  )}
+                </span>
+                <span className="block bg-[#0e1330]/88 p-3">
+                  <span className="font-serif-cn block text-base font-black text-[#eef1fb]">{c.name}</span>
+                  <span className="mt-0.5 block text-xs font-bold text-[#aee6ff]">{c.role}</span>
+                  <span className="mt-1 block text-xs leading-relaxed text-[#c9d1ee]">{c.desc}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="mt-4 flex items-center gap-3 rounded-2xl border border-[#e5484d]/40 bg-[#2a0d14]/70 p-3 backdrop-blur">
           <img
             src={handDemonImg}
             alt="手鬼：多条手臂缠绕身体的巨型鬼，黄眼睛咧嘴露出尖牙"
-            className="w-full rounded-2xl border border-[#e5484d]/50 object-cover shadow-[0_16px_44px_rgba(0,0,0,0.7)]"
+            className="h-14 w-14 shrink-0 rounded-xl border border-[#e5484d]/50 object-cover"
           />
-          <p className="font-serif-cn absolute -right-2 -top-3 rotate-3 rounded-lg bg-[#2a0d14]/90 px-2.5 py-1 text-xs font-bold text-[#ffd94d] backdrop-blur">
-            BOSS · 手鬼
+          <p className="text-sm text-[#f3d9d9]">
+            <b className="font-serif-cn text-[#ffd94d]">BOSS · 手鬼</b>
+            <span className="mt-0.5 block text-xs text-[#e8c9c9]">
+              {props.character === "giyu" ? "面对水柱，它的血量提升至 980，半血狂怒。" : "血量 760，半血狂怒，出招加速。"}
+            </span>
           </p>
         </div>
       </div>
@@ -306,10 +406,14 @@ function MenuView(props: {
   );
 }
 
-function DialogueView({ onDone, onSkip }: { onDone: () => void; onSkip: () => void }) {
+function DialogueView({
+  character, onDone, onSkip,
+}: { character: CharacterId; onDone: () => void; onSkip: () => void }) {
+  const lines = character === "giyu" ? DIALOGUE_GIYU : DIALOGUE;
+  const hero = CHARACTERS.find((c) => c.id === character) ?? CHARACTERS[0]!;
   const [idx, setIdx] = useState(0);
-  const line = DIALOGUE[idx] ?? DIALOGUE[DIALOGUE.length - 1]!;
-  const isLast = idx >= DIALOGUE.length - 1;
+  const line = lines[idx] ?? lines[lines.length - 1]!;
+  const isLast = idx >= lines.length - 1;
 
   const advance = useCallback(() => {
     ensureAudio();
@@ -333,8 +437,8 @@ function DialogueView({ onDone, onSkip }: { onDone: () => void; onSkip: () => vo
     <div className="flex flex-1 flex-col justify-end pb-4">
       <div className="pointer-events-none relative mx-auto flex w-full max-w-4xl items-end justify-between px-1">
         <img
-          src={tanjiroImg}
-          alt="灶门炭治郎"
+          src={hero.img}
+          alt={hero.name}
           className={`w-40 rounded-t-3xl object-cover object-top transition-all duration-500 sm:w-56 ${
             line.side === "left" ? "opacity-100" : "opacity-45 saturate-50"
           }`}
@@ -358,7 +462,7 @@ function DialogueView({ onDone, onSkip }: { onDone: () => void; onSkip: () => vo
         </p>
         <div className="mt-4 flex items-center justify-between">
           <div className="flex gap-1.5" aria-hidden>
-            {DIALOGUE.map((_, i) => (
+            {lines.map((_, i) => (
               <span key={i} className={`h-1.5 rounded-full transition-all ${i === idx ? "w-6 bg-[#38b6e8]" : "w-2.5 bg-[#3a4470]"}`} />
             ))}
           </div>
@@ -383,27 +487,29 @@ function DialogueView({ onDone, onSkip }: { onDone: () => void; onSkip: () => vo
 }
 
 function ResultView(props: {
+  character: CharacterId;
   run: { result: "victory" | "defeat"; durationMs: number };
   stats: Stats | undefined;
   onRetry: () => void;
   onMenu: () => void;
 }) {
   const victory = props.run.result === "victory";
+  const hero = CHARACTERS.find((c) => c.id === props.character) ?? CHARACTERS[0]!;
   const s = props.stats;
   const isBest = victory && s?.bestTimeMs !== null && s?.bestTimeMs !== undefined && props.run.durationMs <= s.bestTimeMs;
   return (
     <div className="flex flex-1 flex-col items-center justify-center py-10 text-center">
       <img
-        src={victory ? tanjiroImg : handDemonImg}
-        alt={victory ? "灶门炭治郎" : "手鬼"}
+        src={victory ? hero.img : handDemonImg}
+        alt={victory ? hero.name : "手鬼"}
         className="rise-in aspect-[4/3] w-full max-w-md rounded-3xl border border-[#9b7ed9]/50 object-cover object-top shadow-[0_24px_70px_rgba(0,0,0,0.65)]"
       />
       <h2 className="font-serif-cn rise-in mt-7 text-4xl font-black drop-shadow-[0_4px_16px_rgba(0,0,0,0.85)] sm:text-5xl" style={{ animationDelay: "0.1s" }}>
-        {victory ? "手鬼讨伐完成" : "炭治郎倒下了"}
+        {victory ? "手鬼讨伐完成" : `${hero.name}倒下了`}
       </h2>
       <p className="rise-in mt-3 max-w-lg leading-relaxed text-[#d6dbf2]" style={{ animationDelay: "0.18s" }}>
         {victory
-          ? "紫藤花瓣落在刀刃上。这一夜，炭治郎活着走出了藤袭山。"
+          ? `紫藤花瓣落在刀刃上。这一夜，${hero.name}活着走出了藤袭山。`
           : "红色光圈是落点预警，闪避带无敌帧；跳起来砍脖子伤害最高。再试一次——"}
       </p>
       <div className="rise-in mt-6 flex flex-wrap justify-center gap-x-8 gap-y-2 text-base" style={{ animationDelay: "0.26s" }}>
@@ -423,7 +529,17 @@ function ResultView(props: {
   );
 }
 
+const CINEMATIC_CLIPS: { kind: CinematicKind; src: string; poster?: string; label: string }[] = [
+  { kind: 1, src: skill1Clip, poster: cutin1Poster, label: "壹之型·水面斩击动画演出" },
+  { kind: 2, src: skill2Clip, poster: cutin2Poster, label: "贰之型·水车动画演出" },
+  { kind: "g2", src: giyuSkill2Clip, poster: giyuImg, label: "义勇贰之型·水车动画演出" },
+  { kind: "g9", src: giyuSkill9Clip, poster: giyuImg, label: "义勇玖之型·水流飞沫动画演出" },
+  { kind: "g10", src: giyuSkill10Clip, poster: giyuImg, label: "义勇拾之型·生生流转动画演出" },
+  { kind: "g11", src: giyuSkill11Clip, poster: giyuImg, label: "义勇拾壹之型·凪动画演出" },
+];
+
 function BattleView(props: {
+  character: CharacterId;
   muted: boolean;
   cutin: boolean;
   onToggleCutin: () => void;
@@ -436,10 +552,9 @@ function BattleView(props: {
   const battleRef = useRef<Battle | null>(null);
   const [paused, setPaused] = useState(false);
   const [hud, setHud] = useState<HudState | null>(null);
-  const [cinematicKind, setCinematicKind] = useState<0 | 1 | 2>(0);
-  const cinematicRef = useRef<0 | 1 | 2>(0);
-  const video1Ref = useRef<HTMLVideoElement>(null);
-  const video2Ref = useRef<HTMLVideoElement>(null);
+  const [cinematicKind, setCinematicKind] = useState<CinematicKind | 0>(0);
+  const cinematicRef = useRef<CinematicKind | 0>(0);
+  const videoRefs = useRef(new Map<CinematicKind, HTMLVideoElement>());
   const primedRef = useRef(false);
   const mutedRef = useRef(props.muted);
   mutedRef.current = props.muted;
@@ -455,7 +570,7 @@ function BattleView(props: {
   const primeVideos = useCallback(() => {
     if (primedRef.current || cinematicRef.current !== 0) return;
     primedRef.current = true;
-    for (const video of [video1Ref.current, video2Ref.current]) {
+    for (const video of videoRefs.current.values()) {
       if (!video) continue;
       video.muted = true;
       void video
@@ -477,11 +592,12 @@ function BattleView(props: {
     const canvas = canvasRef.current;
     if (!canvas || !bgRef.current) return;
     const battle = new Battle(canvas, bgRef.current, {
+      character: props.character,
       onEnd: props.onEnd,
       onHud: setHud,
       cutinEnabled: props.cutin,
       onCinematic: (kind) => {
-        const video = kind === 1 ? video1Ref.current : video2Ref.current;
+        const video = videoRefs.current.get(kind);
         // not buffered yet or failed to load: engine falls back to the
         // static key-frame cut-in instead of showing a black screen
         if (!video || video.error || video.readyState < 3) return false;
@@ -501,8 +617,7 @@ function BattleView(props: {
       onCinematicEnd: () => {
         cinematicRef.current = 0;
         setCinematicKind(0);
-        video1Ref.current?.pause();
-        video2Ref.current?.pause();
+        for (const v of videoRefs.current.values()) v.pause();
       },
     });
     battleRef.current = battle;
@@ -510,15 +625,13 @@ function BattleView(props: {
     return () => {
       battle.destroy();
       battleRef.current = null;
-      video1Ref.current?.pause();
-      video2Ref.current?.pause();
+      for (const v of videoRefs.current.values()) v.pause();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    if (video1Ref.current) video1Ref.current.muted = props.muted;
-    if (video2Ref.current) video2Ref.current.muted = props.muted;
+    for (const v of videoRefs.current.values()) v.muted = props.muted;
   }, [props.muted]);
 
   useEffect(() => {
@@ -611,7 +724,7 @@ function BattleView(props: {
         <div className="flex flex-col gap-2.5">
           <TouchButton
             label="壹"
-            ariaLabel="壹之型水面斩击"
+            ariaLabel={hud ? hud.skill1Label : "壹键技能"}
             name="skill1"
             onPress={press}
             className="h-14 w-14 text-lg"
@@ -621,7 +734,7 @@ function BattleView(props: {
           />
           <TouchButton
             label="贰"
-            ariaLabel="贰之型水车"
+            ariaLabel={hud ? hud.skill2Label : "贰键技能"}
             name="skill2"
             onPress={press}
             className="h-14 w-14 text-lg"
@@ -641,7 +754,9 @@ function BattleView(props: {
         ⟳ 横屏游玩画面更大
       </p>
       <p className="pointer-events-none absolute bottom-1 left-1/2 z-10 hidden -translate-x-1/2 text-xs text-[#8b93b8]/80 lg:block">
-        A/D 移动 · 空格 跳 · J 普攻 · K 闪避 · U 壹之型 · I 贰之型
+        {props.character === "giyu"
+          ? "A/D 移动 · 空格 跳 · J 普攻三连 · K 闪避（后接 J 伍之型） · U 壹键（前拾/后陆/柒） · I 贰键（前玖/空捌/贰） · 长按 U+I 拾壹凪"
+          : "A/D 移动 · 空格 跳 · J 普攻 · K 闪避 · U 壹之型 · I 贰之型"}
       </p>
 
       {/* skill cinematic: always mounted so both clips stay preloaded;
@@ -655,28 +770,23 @@ function BattleView(props: {
         onClick={() => battleRef.current?.skipCinematic()}
         aria-hidden={cinematicKind === 0}
       >
-        <video
-          ref={video1Ref}
-          src={skill1Clip}
-          poster={cutin1Poster}
-          preload="auto"
-          playsInline
-          aria-label="壹之型·水面斩击动画演出"
-          className={`h-full w-full object-contain ${cinematicKind === 1 ? "block" : "hidden"}`}
-          onEnded={() => battleRef.current?.finishCinematic()}
-          onError={() => battleRef.current?.cinematicFailed()}
-        />
-        <video
-          ref={video2Ref}
-          src={skill2Clip}
-          poster={cutin2Poster}
-          preload="auto"
-          playsInline
-          aria-label="贰之型·水车动画演出"
-          className={`h-full w-full object-contain ${cinematicKind === 2 ? "block" : "hidden"}`}
-          onEnded={() => battleRef.current?.finishCinematic()}
-          onError={() => battleRef.current?.cinematicFailed()}
-        />
+        {CINEMATIC_CLIPS.map((clip) => (
+          <video
+            key={String(clip.kind)}
+            ref={(el) => {
+              if (el) videoRefs.current.set(clip.kind, el);
+              else videoRefs.current.delete(clip.kind);
+            }}
+            src={clip.src}
+            poster={clip.poster}
+            preload="auto"
+            playsInline
+            aria-label={clip.label}
+            className={`h-full w-full object-contain ${cinematicKind === clip.kind ? "block" : "hidden"}`}
+            onEnded={() => battleRef.current?.finishCinematic()}
+            onError={() => battleRef.current?.cinematicFailed()}
+          />
+        ))}
         {cinematicKind !== 0 && (
           <div className="absolute bottom-0 right-0 p-4 pb-safe">
             <button
